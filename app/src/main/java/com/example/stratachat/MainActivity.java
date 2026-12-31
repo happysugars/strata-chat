@@ -58,7 +58,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            initUi();
+        } catch (Throwable t) {
+            logCrash(t);
+            showFatal(t);
+        }
+    }
 
+    private void initUi() {
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         w.setStatusBarColor(Color.TRANSPARENT);
@@ -79,7 +87,6 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -120,6 +127,32 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         root.requestApplyInsets();
+    }
+
+    private void logCrash(Throwable t) {
+        try {
+            java.io.File d = getExternalFilesDir("log");
+            if (d == null) return;
+            if (!d.exists()) d.mkdirs();
+            java.io.File f = new java.io.File(d, "crash.log");
+            java.io.FileWriter fw = new java.io.FileWriter(f, true);
+            fw.write(new java.util.Date().toString() + " ");
+            fw.write(android.util.Log.getStackTraceString(t));
+            fw.write("\n");
+            fw.close();
+        } catch (Throwable ignored) {}
+    }
+
+    private void showFatal(Throwable t) {
+        try {
+            android.widget.TextView tv = new android.widget.TextView(this);
+            tv.setText("启动失败: " + t.getClass().getSimpleName() + "\n" + t.getMessage());
+            tv.setTextColor(Color.parseColor("#EEF4F6"));
+            tv.setBackgroundColor(Color.parseColor("#070B10"));
+            tv.setTextSize(14);
+            tv.setPadding(40, 120, 40, 40);
+            setContentView(tv);
+        } catch (Throwable ignored) {}
     }
 
     private void eval(String js) {
