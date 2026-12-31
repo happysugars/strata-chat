@@ -7,7 +7,9 @@
   var btnSend = $('btnSend');
   var modelChip = $('modelChip');
   var modelRow = $('modelRow');
-  var chatWrap = null, chatModel = null, sendIcon = $('sendIcon');
+  var sendIcon = $('sendIcon');
+
+  var CONV_KEY = 'strata_conversations_v1';
 
   var state = {
     url: '',
@@ -19,7 +21,9 @@
     activeId: null,
     streamingEl: null,
     streamingText: '',
-    native: !!(window.StrataNative)
+    native: !!(window.StrataNative),
+    convs: [],
+    curId: null
   };
 
   // ---------- helpers ----------
@@ -30,9 +34,7 @@
   }
 
   function renderInline(escaped){
-    // bold, inline code, links
     var s = escaped;
-    s = s.replace(/```([\s\S]*?)```/g, function(m, code){ return '<pre><code>' + code + '</code></pre>'; });
     s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/\n/g, '<br>');
@@ -41,7 +43,6 @@
 
   function mdToHtml(text){
     var e = esc(text);
-    // fenced code
     var parts = e.split(/```/);
     var out = '';
     for (var i = 0; i < parts.length; i++){
@@ -60,7 +61,6 @@
   }
 
   function scrollToBottom(force){
-    // only auto-scroll if near bottom
     var near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
     if (near || force) chat.scrollTop = chat.scrollHeight + 100;
   }
@@ -77,15 +77,156 @@
     w.innerHTML = ''
       + '<div class="orb"></div>'
       + '<h2>Strata</h2>'
-      + '<p>贴一句去，路上也能问。<br>点右上角齿轮接上服务。</p>';
+      + '<p>贴一句去，路上也能问。<br>点左上角三条杠，设置里接上服务。</p>';
+  }
+
+  // ---------- conversations (localStorage) ----------
+  function loadConvs(){
+    try {
+      var raw = localStorage.getItem(CONV_KEY);
+      if (!raw) return;
+      var arr = JSON.parse(raw);
+      if (Array.isArray(arr)){
+        state.convs = arr.filter(function(c){ return c && c.id && Array.isArray(c.messages); });
+      }
+    } catch(e){ state.convs = []; }
+  }
+
+  function saveConvs(){
+    try { localStorage.setItem(CONV_KEY, JSON.stringify(state.convs)); } catch(e){}
+  }
+
+  function curConv(){
+    for (var i=0;i<state.convs.length;i++){
+      if (state.convs[i].id === state.curId) return state.convs[i];
+    }
+    return null;
+  }
+
+  function ensureConv(){
+    var c = curConv();
+    if (c) return c;
+    c = { id: 'c' + Date.now() + Math.floor(Math.random()*1000), title: '新对话', updatedAt: Date.now(), messages: [] };
+    state.convs.unshift(c);
+    state.curId = c.id;
+    return c;
+  }
+
+  function titleFrom(text){
+    var t = String(text || '').replace(/\s+/g,' ').trim();
+    if (t.length > 18) t = t.slice(0, 18) + '…';
+    return t || '新对话';
+  }
+
+  function touchConv(){
+    var c = ensureConv();
+    if (c.title === '新对话' && c.messages.length){
+      for (var i=0;i<c.messages.length;i++){
+        if (c.messages[i].role === 'user' && c.messages[i].content){
+          c.title = titleFrom(c.messages[i].content); break;
+        }
+      }
+    }
+    c.updatedAt = Date.now();
+    state.convs.sort(function(a,b){ return b.updatedAt - a.updatedAt; });
+    saveConvs();
+    renderChatList();
+  }
+
+  function fmtTime(ts){
+    var d = new Date(ts);
+    var now = new Date();
+    if (d.toDateString() === now.toDateString()){
+      return ('0'+d.getHours()).slice(-2) + ':' + ('0'+d.getMinutes()).slice(-2);
+    }
+    return (d.getMonth()+1) + '/' + d.getDate();
+  }
+
+  function renderChatList(){
+    var box = $('chatList');
+    if (!box) return;
+    if (!state.convs.length){
+      box.innerHTML = '<div class="chat-empty">还没有对话，点「新对话」开始。</div>';
+      return;
+    }
+    var html = '';
+    for (var i=0;i<state.convs.length;i++){
+      var c = state.convs[i];
+      var on = c.id === state.curId ? ' on' : '';
+      html += '<button class="chat-item'+on+'" data-id="'+esc(c.id)+'">'
+        + '<span class="t">'+esc(c.title || '新对话')+'</span>'
+        + '<span class="time">'+fmtTime(c.updatedAt || Date.now())+'</span>'
+        + '</button>';
+    }
+    box.innerHTML = html;
+    var items = box.querySelectorAll('.chat-item');
+    for (var k=0;k<items.length;k++){
+      items[k].onclick = function(){
+        switchConv(this.getAttribute('data-id'));
+        closeDrawer();
+      };
+    }
+  }
+
+  function switchConv(id){
+    if (state.streaming) { abortStream(); }
+    var c = null;
+    for (var i=0;i<state.convs.length;i++) if (state.convs[i].id === id) c = state.convs[i];
+    if (!c) return;
+    state.curId = id;
+    state.messages = c.messages.map(function(m){ return { role: m.role, content: m.content }; });
+    state.activeId = null;
+    state.streamingEl = null;
+    state.streamingText = '';
+    chat.innerHTML = '';
+    for (var j=0;j<state.messages.length;j++){
+      var el = renderMsg(state.messages[j]);
+      if (el) chat.appendChild(el);
+    }
+    renderChatList();
+    updateWelcome();
+    scrollToBottom(true);
+  }
+
+  function newConv(){
+    if (state.streaming) { abortStream(); }
+    var c = { id: 'c' + Date.now() + Math.floor(Math.random()*1000), title: '新对话', updatedAt: Date.now(), messages: [] };
+    state.convs.unshift(c);
+    state.curId = c.id;
+    saveConvs();
+    state.messages = [];
+    state.activeId = null;
+    state.streamingEl = null;
+    state.streamingText = '';
+    chat.innerHTML = '';
+    renderChatList();
+    updateWelcome();
+    closeDrawer();
+  }
+
+  // ---------- drawer ----------
+  function openDrawer(){
+    renderChatList();
+    updateDrawerModel();
+    $('drawerMask').classList.add('show');
+    $('drawer').classList.add('show');
+  }
+  function closeDrawer(){
+    $('drawerMask').classList.remove('show');
+    $('drawer').classList.remove('show');
+  }
+  function updateDrawerModel(){
+    var el = $('drawerModel');
+    if (el) el.textContent = state.model ? ('当前模型：' + state.model) : '未选模型 · 点「设置」连接服务';
   }
 
   // ---------- config ----------
   function applyConfig(){
     if (modelChip) modelChip.textContent = state.model || '未选模型';
+    updateDrawerModel();
     if (modelRow) {
       if (!state.models.length){
-        modelRow.innerHTML = '<span class="lbl">MODEL</span><span style="font-size:12.5px;color:var(--muted)">请先连接并获取模型</span>';
+        modelRow.innerHTML = '<span class="lbl">MODEL</span><span style="font-size:12.5px;color:var(--muted)">请先到设置里连接并获取模型</span>';
       } else {
         modelRow.innerHTML = '<span class="lbl">MODEL</span><select id="selModel"></select>';
         var sel = document.getElementById('selModel');
@@ -96,7 +237,7 @@
           if (state.models[i].id === state.model) o.selected = true;
           sel.appendChild(o);
         }
-        sel.onchange = function(){ state.model = sel.value; if (modelChip) modelChip.textContent = state.model; };
+        sel.onchange = function(){ state.model = sel.value; if (modelChip) modelChip.textContent = state.model; saveConfig(); updateDrawerModel(); };
       }
     }
   }
@@ -119,6 +260,7 @@
   // ---------- settings sheet ----------
   function openSheet(opts){
     opts = opts || {};
+    closeDrawer();
     $('sheetMask').classList.add('show');
     $('sheet').classList.add('show');
     $('sheetTitle').textContent = opts.title || '设置';
@@ -160,7 +302,6 @@
     catch(e){ hint.textContent = '调用失败：' + e.message; hint.className = 'hint bad'; }
   }
 
-  // called from native
   window.onModels = function(ok, payload){
     var hint = $('hint');
     if (!ok){
@@ -190,6 +331,9 @@
     opts = opts || {};
     var msg = { role: role, content: text || '' };
     state.messages.push(msg);
+    var c = ensureConv();
+    c.messages = state.messages;
+    touchConv();
     var el = renderMsg(msg, opts.error);
     if (el) chat.appendChild(el);
     scrollToBottom(true);
@@ -269,7 +413,6 @@
     state.streamingEl = el;
     scrollToBottom(true);
 
-    // build payload: history without empty assistant placeholder
     var msgs = [];
     for (var i=0;i<state.messages.length;i++){
       var m = state.messages[i];
@@ -306,6 +449,9 @@
     var txt = state.streamingText;
     if (aborted) txt = txt ? txt + '\n\n（已停止）' : '（已停止）';
     state.messages.push({ role: 'assistant', content: state.streamingText });
+    var c = ensureConv();
+    c.messages = state.messages;
+    touchConv();
     if (state.streamingEl) setStreamingBubble(state.streamingEl, txt || '(空)', true);
     state.activeId = null;
     state.streamingEl = null;
@@ -343,7 +489,13 @@
       sendMessage();
     }
   });
+  input.addEventListener('focus', function(){
+    setTimeout(function(){ scrollToBottom(true); }, 320);
+  });
   btnSend.addEventListener('click', sendMessage);
+  $('btnMenu').addEventListener('click', openDrawer);
+  $('drawerMask').addEventListener('click', closeDrawer);
+  $('drawerClose').addEventListener('click', closeDrawer);
   $('btnSettings').addEventListener('click', function(){ openSheet({title:'设置'}); });
   $('sheetMask').addEventListener('click', closeSheet);
   $('sheetClose').addEventListener('click', closeSheet);
@@ -353,29 +505,36 @@
     state.key = ($('inKey').value || '').trim();
     saveConfig(); applyConfig(); closeSheet();
   });
-  $('btnNew').addEventListener('click', function(){
-    if (state.streaming) abortStream();
-    state.messages = [];
-    state.streamingEl = null;
-    state.streamingText = '';
-    state.activeId = null;
-    chat.innerHTML = '';
-    updateWelcome();
-  });
+  $('btnNew').addEventListener('click', newConv);
 
   // keyboard / insets from native
   window.__insets = function(top, bottom, kb){
-    // remove padding since we use fixed layout; composer needs kb offset
-    var cw = document.querySelector('.composer-wrap');
-    if (cw){ cw.style.paddingBottom = (10 + bottom) + 'px'; }
-    scrollToBottom(false);
+    var root = document.documentElement;
+    var b = Number(bottom) || 0;
+    var t = Number(top) || 0;
+    root.style.setProperty('--safe-top', t + 'px');
+    if (kb){
+      root.style.setProperty('--kb', b + 'px');
+      root.style.setProperty('--safe-bottom', '0px');
+    } else {
+      root.style.setProperty('--kb', '0px');
+      root.style.setProperty('--safe-bottom', b + 'px');
+    }
+    scrollToBottom(!!kb);
   };
 
   // ---------- init ----------
   buildWelcome();
   loadConfig();
+  loadConvs();
   applyConfig();
-  updateWelcome();
+  renderChatList();
+  if (state.convs.length){
+    state.curId = state.convs[0].id;
+    switchConv(state.convs[0].id);
+  } else {
+    updateWelcome();
+  }
   window.addEventListener('resize', autoGrow);
   autoGrow();
 })();
