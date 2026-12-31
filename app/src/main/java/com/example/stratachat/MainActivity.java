@@ -145,13 +145,19 @@ public class MainActivity extends Activity {
 
     private void showFatal(Throwable t) {
         try {
+            android.widget.ScrollView sv = new android.widget.ScrollView(this);
             android.widget.TextView tv = new android.widget.TextView(this);
-            tv.setText("启动失败: " + t.getClass().getSimpleName() + "\n" + t.getMessage());
+            String st = android.util.Log.getStackTraceString(t);
+            if (st.length() > 1600) st = st.substring(0, 1600);
+            tv.setText("启动失败: " + t.getClass().getName() + "\n" + t.getMessage() + "\n\n" + st);
             tv.setTextColor(Color.parseColor("#EEF4F6"));
             tv.setBackgroundColor(Color.parseColor("#070B10"));
-            tv.setTextSize(14);
-            tv.setPadding(40, 120, 40, 40);
-            setContentView(tv);
+            tv.setTextSize(13);
+            tv.setPadding(36, 110, 36, 60);
+            tv.setTextIsSelectable(true);
+            sv.addView(tv);
+            sv.setBackgroundColor(Color.parseColor("#070B10"));
+            setContentView(sv);
         } catch (Throwable ignored) {}
     }
 
