@@ -67,21 +67,6 @@ public class MainActivity extends Activity {
     }
 
     private void initUi() {
-        Window w = getWindow();
-        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 30) {
-            w.setDecorFitsSystemWindows(false);
-            w.setNavigationBarContrastEnforced(false);
-            WindowInsetsController c = w.getInsetsController();
-            if (c != null) {
-                c.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
-        }
-
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#070B10"));
 
@@ -109,6 +94,26 @@ public class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        setContentView(root);
+
+        // 窗口装饰必须在 setContentView 之后弄，部分机型 getInsetsController 提前调用会 NPE
+        try {
+            Window w = getWindow();
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+                w.setNavigationBarContrastEnforced(false);
+            }
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsAppearance(0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } catch (Throwable ignored) {}
+
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top = 0, bottom = 0;
             boolean kb = false;
@@ -125,7 +130,6 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        setContentView(root);
         root.requestApplyInsets();
     }
 
