@@ -1,0 +1,381 @@
+(function(){
+  'use strict';
+
+  var $ = function(id){ return document.getElementById(id); };
+  var chat = $('chat');
+  var input = $('input');
+  var btnSend = $('btnSend');
+  var modelChip = $('modelChip');
+  var modelRow = $('modelRow');
+  var chatWrap = null, chatModel = null, sendIcon = $('sendIcon');
+
+  var state = {
+    url: '',
+    key: '',
+    model: '',
+    models: [],
+    messages: [],
+    streaming: false,
+    activeId: null,
+    streamingEl: null,
+    streamingText: '',
+    native: !!(window.StrataNative)
+  };
+
+  // ---------- helpers ----------
+  function esc(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+
+  function renderInline(escaped){
+    // bold, inline code, links
+    var s = escaped;
+    s = s.replace(/```([\s\S]*?)```/g, function(m, code){ return '<pre><code>' + code + '</code></pre>'; });
+    s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\n/g, '<br>');
+    return s;
+  }
+
+  function mdToHtml(text){
+    var e = esc(text);
+    // fenced code
+    var parts = e.split(/```/);
+    var out = '';
+    for (var i = 0; i < parts.length; i++){
+      if (i % 2 === 1){
+        out += '<pre><code>' + parts[i] + '</code></pre>';
+      } else {
+        out += renderInline(parts[i]);
+      }
+    }
+    return out;
+  }
+
+  function timeNow(){
+    var d = new Date();
+    return ('0'+d.getHours()).slice(-2) + ':' + ('0'+d.getMinutes()).slice(-2);
+  }
+
+  function scrollToBottom(force){
+    // only auto-scroll if near bottom
+    var near = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
+    if (near || force) chat.scrollTop = chat.scrollHeight + 100;
+  }
+
+  function updateWelcome(){
+    var w = $('welcome');
+    if (!w) return;
+    if (state.messages.length === 0) w.classList.remove('hide');
+    else w.classList.add('hide');
+  }
+
+  function buildWelcome(){
+    var w = $('welcome');
+    w.innerHTML = ''
+      + '<div class="orb"></div>'
+      + '<h2>Strata</h2>'
+      + '<p>贴一句去，路上也能问。<br>点右上角齿轮接上服务。</p>';
+  }
+
+  // ---------- config ----------
+  function applyConfig(){
+    if (modelChip) modelChip.textContent = state.model || '未选模型';
+    if (modelRow) {
+      if (!state.models.length){
+        modelRow.innerHTML = '<span class="lbl">MODEL</span><span style="font-size:12.5px;color:var(--muted)">请先连接并获取模型</span>';
+      } else {
+        modelRow.innerHTML = '<span class="lbl">MODEL</span><select id="selModel"></select>';
+        var sel = document.getElementById('selModel');
+        for (var i=0;i<state.models.length;i++){
+          var o = document.createElement('option');
+          o.value = state.models[i].id;
+          o.textContent = state.models[i].id;
+          if (state.models[i].id === state.model) o.selected = true;
+          sel.appendChild(o);
+        }
+        sel.onchange = function(){ state.model = sel.value; if (modelChip) modelChip.textContent = state.model; };
+      }
+    }
+  }
+
+  function loadConfig(){
+    if (!state.native) return;
+    try {
+      var c = JSON.parse(window.StrataNative.getConfig() || '{}');
+      state.url = c.url || '';
+      state.key = c.key || '';
+      state.model = c.model || '';
+    } catch(e){}
+  }
+
+  function saveConfig(){
+    if (!state.native) return;
+    try { window.StrataNative.setConfig(state.url, state.key, state.model); } catch(e){}
+  }
+
+  // ---------- settings sheet ----------
+  function openSheet(opts){
+    opts = opts || {};
+    $('sheetMask').classList.add('show');
+    $('sheet').classList.add('show');
+    $('sheetTitle').textContent = opts.title || '设置';
+    $('inUrl').value = state.url;
+    $('inKey').value = state.key;
+    $('hint').textContent = '支持 Strata 的 /v1 接口（OpenAI 兼容）。';
+    $('hint').className = 'hint';
+    renderModelPick();
+  }
+  function closeSheet(){
+    $('sheetMask').classList.remove('show');
+    $('sheet').classList.remove('show');
+  }
+
+  function renderModelPick(){
+    var box = $('modelPick');
+    if (!state.models.length){ box.innerHTML = ''; return; }
+    var html = '';
+    for (var i=0;i<state.models.length;i++){
+      var id = state.models[i].id;
+      var on = id === state.model ? ' on' : '';
+      html += '<button class="m'+on+'" data-id="'+esc(id)+'"><span>'+esc(id)+'</span>'+(on ? '<small>当前</small>' : '')+'</button>';
+    }
+    box.innerHTML = html;
+    var btns = box.querySelectorAll('.m');
+    for (var k=0;k<btns.length;k++){
+      btns[k].onclick = function(){ state.model = this.getAttribute('data-id'); renderModelPick(); saveConfig(); applyConfig(); };
+    }
+  }
+
+  function connectAndFetch(){
+    state.url = ($('inUrl').value || '').trim();
+    state.key = ($('inKey').value || '').trim();
+    var hint = $('hint');
+    hint.className = 'hint';
+    hint.textContent = '正在连接…';
+    if (!state.native){ hint.textContent = '预览模式：无原生桥。'; hint.className = 'hint bad'; return; }
+    try { window.StrataNative.fetchModels(state.url, state.key); }
+    catch(e){ hint.textContent = '调用失败：' + e.message; hint.className = 'hint bad'; }
+  }
+
+  // called from native
+  window.onModels = function(ok, payload){
+    var hint = $('hint');
+    if (!ok){
+      hint.textContent = payload || '拉取失败';
+      hint.className = 'hint bad';
+      return;
+    }
+    try {
+      var data = JSON.parse(payload);
+      var list = (data && data.data) || [];
+      state.models = list.map(function(x){ return { id: x.id || x.name || String(x) }; });
+      if (!state.model && state.models.length) state.model = state.models[0].id;
+      if (state.models.length && !state.models.some(function(m){ return m.id === state.model; })) state.model = state.models[0].id;
+      hint.textContent = '连接成功，' + state.models.length + ' 个模型。';
+      hint.className = 'hint ok';
+      renderModelPick();
+      applyConfig();
+      saveConfig();
+    } catch(e){
+      hint.textContent = '返回解析失败：' + e.message;
+      hint.className = 'hint bad';
+    }
+  };
+
+  // ---------- chat rendering ----------
+  function addMsg(role, text, opts){
+    opts = opts || {};
+    var msg = { role: role, content: text || '' };
+    state.messages.push(msg);
+    var el = renderMsg(msg, opts.error);
+    if (el) chat.appendChild(el);
+    scrollToBottom(true);
+    updateWelcome();
+    return el;
+  }
+
+  function renderMsg(msg, isError){
+    if (msg.role === 'user'){
+      var u = document.createElement('div');
+      u.className = 'msg user';
+      var b = document.createElement('div');
+      b.className = 'bubble';
+      b.textContent = msg.content;
+      u.appendChild(b);
+      return u;
+    }
+    if (msg.role === 'assistant'){
+      var a = document.createElement('div');
+      a.className = 'msg assistant';
+      var av = document.createElement('div'); av.className = 'avatar';
+      var ab = document.createElement('div');
+      ab.className = 'bubble' + (isError ? ' error' : '');
+      ab.innerHTML = msg.content ? mdToHtml(msg.content) : '<span class="typing"><i></i><i></i><i></i></span>';
+      a.appendChild(av); a.appendChild(ab);
+      return a;
+    }
+    return null;
+  }
+
+  function setStreamingBubble(el, text, done){
+    if (!el) return;
+    var b = el.querySelector('.bubble');
+    if (!b) return;
+    if (done){
+      b.classList.remove('error');
+      b.innerHTML = mdToHtml(text);
+    } else {
+      b.innerHTML = mdToHtml(text) + '<span class="cursor"></span>';
+    }
+    scrollToBottom(false);
+  }
+
+  function setSending(on){
+    state.streaming = on;
+    if (on){
+      btnSend.classList.add('stop');
+      if (sendIcon) sendIcon.style.display = 'none';
+    } else {
+      btnSend.classList.remove('stop');
+      if (sendIcon) sendIcon.style.display = '';
+    }
+  }
+
+  // ---------- send ----------
+  function sendMessage(){
+    var text = (input.value || '').trim();
+    if (!text) return;
+    if (state.streaming){ abortStream(); return; }
+    if (!state.url){ openSheet({title:'先连接服务'}); return; }
+    if (!state.model){ openSheet({title:'先选模型'}); return; }
+
+    addMsg('user', text);
+    input.value = ''; autoGrow();
+    var id = 'm' + Date.now();
+    state.activeId = id;
+    state.streamingText = '';
+
+    var el = document.createElement('div');
+    el.className = 'msg assistant';
+    var av = document.createElement('div'); av.className = 'avatar';
+    var ab = document.createElement('div'); ab.className = 'bubble';
+    ab.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+    el.appendChild(av); el.appendChild(ab);
+    chat.appendChild(el);
+    el._bubble = ab;
+    state.streamingEl = el;
+    scrollToBottom(true);
+
+    // build payload: history without empty assistant placeholder
+    var msgs = [];
+    for (var i=0;i<state.messages.length;i++){
+      var m = state.messages[i];
+      if (m.content === '' && m.role === 'assistant') continue;
+      msgs.push({ role: m.role, content: m.content });
+    }
+
+    if (!state.native){ return; }
+    try {
+      window.StrataNative.send(JSON.stringify({
+        id: id, url: state.url, key: state.key, model: state.model, messages: msgs
+      }));
+      setSending(true);
+    } catch(e){
+      handleError(id, '发送失败：' + e.message);
+    }
+  }
+
+  function abortStream(){
+    if (!state.native) return;
+    try { window.StrataNative.abort(); } catch(e){}
+  }
+
+  // ---------- native callbacks ----------
+  window.onDelta = function(id, piece){
+    if (id !== state.activeId) return;
+    state.streamingText += piece;
+    if (state.streamingEl) setStreamingBubble(state.streamingEl, state.streamingText, false);
+  };
+
+  window.onDone = function(id, aborted, usage){
+    if (id !== state.activeId) return;
+    setSending(false);
+    var txt = state.streamingText;
+    if (aborted) txt = txt ? txt + '\n\n（已停止）' : '（已停止）';
+    state.messages.push({ role: 'assistant', content: state.streamingText });
+    if (state.streamingEl) setStreamingBubble(state.streamingEl, txt || '(空)', true);
+    state.activeId = null;
+    state.streamingEl = null;
+    state.streamingText = '';
+  };
+
+  window.onError = function(id, msg){
+    if (id !== state.activeId) return;
+    handleError(id, msg);
+  };
+
+  function handleError(id, msg){
+    setSending(false);
+    if (state.streamingEl){
+      var b = state.streamingEl._bubble || state.streamingEl.querySelector('.bubble');
+      if (b){ b.classList.add('error'); b.textContent = '出错了：' + msg; }
+      state.streamingEl = null;
+    } else {
+      addMsg('assistant', '出错了：' + msg, { error: true });
+    }
+    state.activeId = null;
+    state.streamingText = '';
+  }
+
+  // ---------- UI events ----------
+  function autoGrow(){
+    input.style.height = 'auto';
+    input.style.height = Math.min(132, input.scrollHeight) + 'px';
+  }
+
+  input.addEventListener('input', autoGrow);
+  input.addEventListener('keydown', function(e){
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+  btnSend.addEventListener('click', sendMessage);
+  $('btnSettings').addEventListener('click', function(){ openSheet({title:'设置'}); });
+  $('sheetMask').addEventListener('click', closeSheet);
+  $('sheetClose').addEventListener('click', closeSheet);
+  $('btnFetch').addEventListener('click', connectAndFetch);
+  $('btnSave').addEventListener('click', function(){
+    state.url = ($('inUrl').value || '').trim();
+    state.key = ($('inKey').value || '').trim();
+    saveConfig(); applyConfig(); closeSheet();
+  });
+  $('btnNew').addEventListener('click', function(){
+    if (state.streaming) abortStream();
+    state.messages = [];
+    state.streamingEl = null;
+    state.streamingText = '';
+    state.activeId = null;
+    chat.innerHTML = '';
+    updateWelcome();
+  });
+
+  // keyboard / insets from native
+  window.__insets = function(top, bottom, kb){
+    // remove padding since we use fixed layout; composer needs kb offset
+    var cw = document.querySelector('.composer-wrap');
+    if (cw){ cw.style.paddingBottom = (10 + bottom) + 'px'; }
+    scrollToBottom(false);
+  };
+
+  // ---------- init ----------
+  buildWelcome();
+  loadConfig();
+  applyConfig();
+  updateWelcome();
+  window.addEventListener('resize', autoGrow);
+  autoGrow();
+})();

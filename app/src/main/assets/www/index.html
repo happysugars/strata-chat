@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#070b10">
+<title>Strata</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="bg">
+  <div class="blob b1"></div>
+  <div class="blob b2"></div>
+  <div class="blob b3"></div>
+  <div class="grain"></div>
+</div>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"></span>
+      <span class="title">Strata</span>
+    </div>
+    <div class="top-actions">
+      <span class="model-chip" id="modelChip">连接中…</span>
+      <button class="icon-btn" id="btnNew" title="新对话" aria-label="新对话">＋</button>
+      <button class="icon-btn" id="btnSettings" title="设置" aria-label="设置">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="chat" id="chat"></main>
+
+  <div class="composer-wrap">
+    <div class="composer glass-strong">
+      <div class="model-row" id="modelRow"></div>
+      <div class="input-row">
+        <textarea id="input" rows="1" placeholder="和 Strata 说点什么…" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        <button class="send-btn" id="btnSend" aria-label="发送">
+          <svg viewBox="0 0 24 24" id="sendIcon"><path d="M4.5 11.2 19.2 5.4c.9-.4 1.8.5 1.4 1.4l-5.8 14.7c-.4.9-1.7.8-2-.2l-2.1-6.6-6.6-2.1c-1-.3-1.1-1.6-.2-2z"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="safe-bottom" id="safeBottom"></div>
+  </div>
+</div>
+
+<div class="sheet-mask" id="sheetMask"></div>
+<div class="sheet glass-strong" id="sheet">
+  <div class="sheet-head">
+    <h3 id="sheetTitle">设置</h3>
+    <button class="icon-btn" id="sheetClose" aria-label="关闭">✕</button>
+  </div>
+  <div class="sheet-body" id="sheetBody">
+    <label class="field">
+      <span>服务地址</span>
+      <input id="inUrl" type="url" placeholder="https://xxx.trycloudflare.com" autocomplete="off" spellcheck="false">
+    </label>
+    <label class="field">
+      <span>API Key</span>
+      <input id="inKey" type="password" placeholder="sk-strata-…" autocomplete="off" spellcheck="false">
+    </label>
+    <button class="primary-btn" id="btnFetch">连接并获取模型</button>
+    <div class="hint" id="hint">支持 Strata 的 /v1 接口（OpenAI 兼容）。</div>
+    <div class="model-pick" id="modelPick"></div>
+  </div>
+  <div class="sheet-foot">
+    <button class="ghost-btn" id="btnSave">保存</button>
+  </div>
+</div>
+
+<div class="welcome" id="welcome"></div>
+<script src="app.js"></script>
+</body>
+</html>

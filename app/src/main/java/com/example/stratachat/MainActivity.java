@@ -1,0 +1,382 @@
+package com.example.stratachat;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class MainActivity extends Activity {
+
+    private static final String PREFS = "strata_chat";
+    private static final String PREF_URL = "url";
+    private static final String PREF_KEY = "key";
+    private static final String PREF_MODEL = "model";
+
+    private WebView webView;
+    private FrameLayout root;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newCachedThreadPool();
+
+    private volatile HttpURLConnection chatConn = null;
+    private final AtomicBoolean chatCancelled = new AtomicBoolean(false);
+    private volatile boolean streaming = false;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        Window w = getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+            w.setNavigationBarContrastEnforced(false);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsAppearance(0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        }
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#070B10"));
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.TRANSPARENT);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(false);
+        s.setTextZoom(100);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebViewClient(new WebViewClient());
+        webView.addJavascriptInterface(new Bridge(), "StrataNative");
+        webView.loadUrl("file:///android_asset/www/index.html");
+
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0, bottom = 0;
+            boolean kb = false;
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsets a = insets;
+                top = a.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).top;
+                int barsBottom = a.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
+                int imeBottom = a.getInsets(WindowInsets.Type.ime()).bottom;
+                if (imeBottom > barsBottom) { bottom = imeBottom; kb = true; } else { bottom = barsBottom; }
+            }
+            final int ft = top, fb = bottom;
+            final boolean fkb = kb;
+            main.post(() -> eval("window.__insets && window.__insets(" + ft + "," + fb + "," + (fkb ? "true" : "false") + ")"));
+            return insets;
+        });
+
+        setContentView(root);
+        root.requestApplyInsets();
+    }
+
+    private void eval(String js) {
+        if (webView == null) return;
+        webView.evaluateJavascript(js, null);
+    }
+
+    private void runOnJs(String fn, String... quotedArgs) {
+        StringBuilder sb = new StringBuilder("window.");
+        sb.append(fn).append("(");
+        for (int i = 0; i < quotedArgs.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(quotedArgs[i]);
+        }
+        sb.append(")");
+        main.post(() -> eval(sb.toString()));
+    }
+
+    private static String base(String rawUrl) {
+        String u = rawUrl == null ? "" : rawUrl.trim();
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        if (u.isEmpty()) return "";
+        if (u.endsWith("/v1")) return u;
+        return u + "/v1";
+    }
+
+    private static String readAll(InputStream in) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String errorMessage(int code, InputStream err, String fallback) {
+        String body = readAll(err);
+        try {
+            JSONObject o = new JSONObject(body);
+            JSONObject e = o.optJSONObject("error");
+            if (e != null) return e.optString("message", fallback);
+            if (o.has("message")) return o.optString("message");
+            if (o.has("detail")) return o.optString("detail");
+        } catch (Exception ignored) {}
+        if (body.length() > 0 && body.length() < 300) return body.trim();
+        return fallback + " (HTTP " + code + ")";
+    }
+
+    private class Bridge {
+
+        @JavascriptInterface
+        public String getConfig() {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            try {
+                JSONObject o = new JSONObject();
+                o.put("url", sp.getString(PREF_URL, ""));
+                o.put("key", sp.getString(PREF_KEY, ""));
+                o.put("model", sp.getString(PREF_MODEL, ""));
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void setConfig(String url, String key, String model) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_URL, url == null ? "" : url.trim())
+                    .putString(PREF_KEY, key == null ? "" : key.trim())
+                    .putString(PREF_MODEL, model == null ? "" : model.trim())
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public void copyText(String text) {
+            main.post(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("Strata", text == null ? "" : text));
+                    Toast.makeText(MainActivity.this, "已复制", Toast.LENGTH_SHORT).show();
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void toast(String msg) {
+            main.post(() -> Toast.makeText(MainActivity.this, msg == null ? "" : msg, Toast.LENGTH_SHORT).show());
+        }
+
+        @JavascriptInterface
+        public void fetchModels(String url, String key) {
+            io.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    String b = base(url);
+                    if (b.isEmpty()) { runOnJs("onModels", "false", JSONObject.quote("请先填写服务地址")); return; }
+                    conn = (HttpURLConnection) new URL(b + "/models").openConnection();
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(20000);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("Accept", "application/json");
+                    if (key != null && !key.trim().isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key.trim());
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        String msg = errorMessage(code, conn.getErrorStream(), "拉取模型列表失败");
+                        runOnJs("onModels", "false", JSONObject.quote(msg));
+                        return;
+                    }
+                    String body = readAll(conn.getInputStream());
+                    runOnJs("onModels", "true", JSONObject.quote(body));
+                } catch (Exception e) {
+                    runOnJs("onModels", "false", JSONObject.quote("连不上：" + e.getMessage()));
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void send(String payloadJson) {
+            io.execute(() -> streamChat(payloadJson));
+        }
+
+        @JavascriptInterface
+        public void abort() {
+            chatCancelled.set(true);
+            HttpURLConnection c = chatConn;
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private void streamChat(String payloadJson) {
+        String id = "c";
+        HttpURLConnection conn = null;
+        try {
+            JSONObject payload = new JSONObject(payloadJson);
+            id = payload.optString("id", "c");
+            String url = payload.optString("url", "");
+            String key = payload.optString("key", "");
+            String model = payload.optString("model", "");
+            JSONArray messages = payload.optJSONArray("messages");
+
+            String b = base(url);
+            if (b.isEmpty()) { runOnJs("onError", JSONObject.quote(id), JSONObject.quote("请先填写服务地址")); return; }
+            if (model == null || model.trim().isEmpty()) { runOnJs("onError", JSONObject.quote(id), JSONObject.quote("请先选择模型")); return; }
+
+            JSONObject reqBody = new JSONObject();
+            reqBody.put("model", model);
+            reqBody.put("stream", true);
+            reqBody.put("messages", messages == null ? new JSONArray() : messages);
+
+            chatCancelled.set(false);
+            streaming = true;
+            conn = (HttpURLConnection) new URL(b + "/chat/completions").openConnection();
+            chatConn = conn;
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(600000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            if (key != null && !key.trim().isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key.trim());
+
+            byte[] out = reqBody.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(out.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(out);
+            }
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String msg = errorMessage(code, conn.getErrorStream(), "请求失败");
+                String qid = JSONObject.quote(id);
+                runOnJs("onError", qid, JSONObject.quote(msg));
+                return;
+            }
+
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder full = new StringBuilder();
+            StringBuilder pendingDt = new StringBuilder();
+            StringBuilder pendingContent = new StringBuilder();
+            String line;
+            String error = null;
+            JSONObject usage = null;
+
+            while ((line = br.readLine()) != null) {
+                if (chatCancelled.get()) break;
+                if (line.isEmpty() || !line.startsWith("data:")) continue;
+                String data = line.substring(5).trim();
+                if (data.equals("[DONE]")) break;
+                JSONObject o;
+                try { o = new JSONObject(data); } catch (Exception e) { continue; }
+                if (o.has("error")) {
+                    JSONObject e = o.optJSONObject("error");
+                    error = e != null ? e.optString("message", data) : o.optString("error");
+                    break;
+                }
+                JSONObject u = o.optJSONObject("usage");
+                if (u != null) usage = u;
+                JSONArray choices = o.optJSONArray("choices");
+                if (choices == null || choices.length() == 0) continue;
+                JSONObject ch = choices.optJSONObject(0);
+                if (ch == null) continue;
+                JSONObject delta = ch.optJSONObject("delta");
+                if (delta == null) continue;
+                Object c = delta.opt("content");
+                String piece = "";
+                if (c instanceof String) piece = (String) c;
+                else if (c instanceof JSONArray) {
+                    JSONArray arr = (JSONArray) c;
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject p = arr.optJSONObject(i);
+                        if (p != null) piece += p.optString("text", "");
+                    }
+                }
+                if (!piece.isEmpty()) {
+                    full.append(piece);
+                    pendingContent.append(piece);
+                    if (pendingContent.length() >= 6) {
+                        runOnJs("onDelta", JSONObject.quote(id), JSONObject.quote(pendingContent.toString()));
+                        pendingContent.setLength(0);
+                    }
+                }
+            }
+
+            if (chatCancelled.get()) {
+                if (pendingContent.length() > 0) runOnJs("onDelta", JSONObject.quote(id), JSONObject.quote(pendingContent.toString()));
+                runOnJs("onDone", JSONObject.quote(id), "true");
+                return;
+            }
+            if (error != null) {
+                runOnJs("onError", JSONObject.quote(id), JSONObject.quote(error));
+                return;
+            }
+            if (pendingContent.length() > 0) runOnJs("onDelta", JSONObject.quote(id), JSONObject.quote(pendingContent.toString()));
+            String usageStr = usage == null ? "null" : usage.toString();
+            runOnJs("onDone", JSONObject.quote(id), "false", JSONObject.quote(usageStr));
+        } catch (Exception e) {
+            if (chatCancelled.get()) {
+                runOnJs("onDone", JSONObject.quote(id), "true");
+            } else {
+                runOnJs("onError", JSONObject.quote(id), JSONObject.quote(e.getMessage() == null ? "网络错误" : e.getMessage()));
+            }
+        } finally {
+            streaming = false;
+            if (conn != null) conn.disconnect();
+            chatConn = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        try { if (webView != null) { webView.removeJavascriptInterface("StrataNative"); webView.destroy(); } } catch (Exception ignored) {}
+        try { io.shutdownNow(); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+}
