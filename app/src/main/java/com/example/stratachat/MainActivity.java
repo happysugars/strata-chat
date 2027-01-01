@@ -3,7 +3,7 @@ package com.example.stratachat;
 import android.annotation.SuppressLint;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
 
     private void initUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#070B10"));
+        root.setBackgroundColor(Color.parseColor("#151517"));
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.TRANSPARENT);
@@ -140,14 +140,14 @@ public class MainActivity extends Activity {
         root.requestApplyInsets();
     }
 
-    /** 把 WebView 底边按键盘高度（px）抬起/放下，带一点弹簧过冲，Q 弹。 */
+    /** 把 WebView 底边按键盘高度（px）抬起/放下，普通缓动，不过冲。 */
     private void applyImeBottom(int target) {
         if (target == imeTarget) return;
         imeTarget = target;
         if (imeAnim != null) imeAnim.cancel();
         imeAnim = ValueAnimator.ofFloat((float) imeCur, (float) target);
-        imeAnim.setDuration(target > imeCur ? 340 : 280);
-        imeAnim.setInterpolator(new OvershootInterpolator(target > imeCur ? 1.25f : 0.6f));
+        imeAnim.setDuration(180);
+        imeAnim.setInterpolator(new PathInterpolator(0.4f, 0f, 0.2f, 1f));
         imeAnim.addUpdateListener(a -> {
             int v = Math.max(0, Math.round((Float) a.getAnimatedValue()));
             setWebBottomMargin(v);
@@ -283,6 +283,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setSystemBars(boolean dark) {
+            // dark = 深色主题 → 状态栏用浅色图标（APPEARANCE_LIGHT_* 关掉）
+            main.post(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        WindowInsetsController c = getWindow().getInsetsController();
+                        if (c == null) return;
+                        int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        c.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                    }
+                } catch (Throwable ignored) {}
+            });
+        }
+
+        @JavascriptInterface
         public void toast(String msg) {
             main.post(() -> Toast.makeText(MainActivity.this, msg == null ? "" : msg, Toast.LENGTH_SHORT).show());
         }
@@ -348,6 +364,8 @@ public class MainActivity extends Activity {
             reqBody.put("model", model);
             reqBody.put("stream", true);
             reqBody.put("messages", messages == null ? new JSONArray() : messages);
+            String effort = payload.optString("effort", "");
+            if (effort != null && !effort.trim().isEmpty()) reqBody.put("reasoning_effort", effort.trim());
 
             chatCancelled.set(false);
             streaming = true;
