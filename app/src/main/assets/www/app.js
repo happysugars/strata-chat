@@ -631,24 +631,19 @@
   bindSeg('segMode', function(v){ ui.mode = v; });
   bindSeg('segFont', function(v){ ui.font = v; });
 
-  // ---------- keyboard insets from native ----------
-  var kbBaseH = null;
+  // ---------- insets from native（原生传的是设备像素，这里换算成 CSS 像素） ----------
+  // 键盘弹起时原生自己把 WebView 底边抬起（bottomMargin 动画），所以 --kb 恒为 0，
+  // 不再重复加 padding，否则输入框会被顶到顶栏下面去。
   window.__insets = function(top, bottom, kb){
-    var b = Number(bottom) || 0, t = Number(top) || 0;
+    var dpr = window.devicePixelRatio || 1;
+    var t = (Number(top) || 0) / dpr;
+    var b = (Number(bottom) || 0) / dpr;
     root.style.setProperty('--safe-top', t + 'px');
+    root.style.setProperty('--kb', '0px');
+    root.style.setProperty('--safe-bottom', kb ? '0px' : (b + 'px'));
     if (kb){
-      requestAnimationFrame(function(){
-        var shrunk = kbBaseH != null && (kbBaseH - window.innerHeight) > Math.max(40, b * 0.35);
-        root.style.setProperty('--kb', shrunk ? '0px' : (b + 'px'));
-        root.style.setProperty('--safe-bottom', '0px');
-        scrollToBottom(true);
-      });
-    } else {
-      requestAnimationFrame(function(){
-        root.style.setProperty('--kb', '0px');
-        root.style.setProperty('--safe-bottom', b + 'px');
-        kbBaseH = window.innerHeight;
-      });
+      requestAnimationFrame(function(){ scrollToBottom(true); });
+      setTimeout(function(){ scrollToBottom(true); }, 240);
     }
   };
 
