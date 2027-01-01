@@ -1,7 +1,9 @@
 package com.example.stratachat;
 
 import android.annotation.SuppressLint;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.view.animation.OvershootInterpolator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -51,6 +53,8 @@ public class MainActivity extends Activity {
     private final ExecutorService io = Executors.newCachedThreadPool();
 
     private volatile HttpURLConnection chatConn = null;
+    private int imeTarget = 0, imeCur = 0;
+    private ValueAnimator imeAnim = null;
     private final AtomicBoolean chatCancelled = new AtomicBoolean(false);
     private volatile boolean streaming = false;
 
@@ -123,6 +127,9 @@ public class MainActivity extends Activity {
                 int barsBottom = a.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
                 int imeBottom = a.getInsets(WindowInsets.Type.ime()).bottom;
                 if (imeBottom > barsBottom) { bottom = imeBottom; kb = true; } else { bottom = barsBottom; }
+                // 键盘高度不再让网页自己算 padding：直接把 WebView 的底边抬到键盘上沿，跟浏览器 resize 一样。
+                // 网页那边只在没缩成功时才用 --kb 兜底。
+                applyImeBottom(kb ? imeBottom : 0);
             }
             final int ft = top, fb = bottom;
             final boolean fkb = kb;
@@ -131,6 +138,31 @@ public class MainActivity extends Activity {
         });
 
         root.requestApplyInsets();
+    }
+
+    /** 把 WebView 底边按键盘高度（px）抬起/放下，带一点弹簧过冲，Q 弹。 */
+    private void applyImeBottom(int target) {
+        if (target == imeTarget) return;
+        imeTarget = target;
+        if (imeAnim != null) imeAnim.cancel();
+        imeAnim = ValueAnimator.ofFloat((float) imeCur, (float) target);
+        imeAnim.setDuration(target > imeCur ? 340 : 280);
+        imeAnim.setInterpolator(new OvershootInterpolator(target > imeCur ? 1.25f : 0.6f));
+        imeAnim.addUpdateListener(a -> {
+            int v = Math.max(0, Math.round((Float) a.getAnimatedValue()));
+            setWebBottomMargin(v);
+        });
+        imeAnim.start();
+    }
+
+    private void setWebBottomMargin(int v) {
+        if (v == imeCur) return;
+        imeCur = v;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) webView.getLayoutParams();
+        if (lp != null && lp.bottomMargin != v) {
+            lp.bottomMargin = v;
+            webView.setLayoutParams(lp);
+        }
     }
 
     private void logCrash(Throwable t) {

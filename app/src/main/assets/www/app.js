@@ -508,20 +508,59 @@
   $('btnNew').addEventListener('click', newConv);
 
   // keyboard / insets from native
+  // 新版原生会把 WebView 的底边缩到键盘上沿（跟浏览器一样真 resize）。那种时候网页再拿 --kb 推一次，
+  // 就等于顶了两份、输入框飞到上面去。所以先看窗口有没有变矮：变矮了就不推，只有没变矮（老设备/没缩）才兜底。
+  var kbBaseH = null;
   window.__insets = function(top, bottom, kb){
     var root = document.documentElement;
     var b = Number(bottom) || 0;
     var t = Number(top) || 0;
     root.style.setProperty('--safe-top', t + 'px');
     if (kb){
-      root.style.setProperty('--kb', b + 'px');
-      root.style.setProperty('--safe-bottom', '0px');
+      requestAnimationFrame(function(){
+        var shrunk = kbBaseH != null && (kbBaseH - window.innerHeight) > Math.max(40, b * 0.35);
+        root.style.setProperty('--kb', shrunk ? '0px' : (b + 'px'));
+        root.style.setProperty('--safe-bottom', '0px');
+        scrollToBottom(true);
+      });
     } else {
-      root.style.setProperty('--kb', '0px');
-      root.style.setProperty('--safe-bottom', b + 'px');
+      requestAnimationFrame(function(){
+        root.style.setProperty('--kb', '0px');
+        root.style.setProperty('--safe-bottom', b + 'px');
+        kbBaseH = window.innerHeight;
+      });
     }
-    scrollToBottom(!!kb);
   };
+
+  // ---------- 液态玻璃：高光跟着手指走 ----------
+  (function(){
+    var GL = '.composer,.sheet,.drawer,.msg.assistant .bubble';
+    var litEl = null, active = false;
+    function paint(e){
+      if (!e.target || !e.target.closest) return;
+      var el = e.target.closest(GL);
+      if (!el) return;
+      var r = el.getBoundingClientRect();
+      el.style.setProperty('--gx', Math.round(e.clientX - r.left) + 'px');
+      el.style.setProperty('--gy', Math.round(e.clientY - r.top) + 'px');
+      if (litEl !== el){
+        if (litEl) litEl.classList.remove('lit');
+        litEl = el;
+        el.classList.add('lit');
+      }
+    }
+    window.addEventListener('pointerdown', function(e){ active = true; paint(e); }, {passive:true});
+    window.addEventListener('pointermove', function(e){ if (active) paint(e); }, {passive:true});
+    function up(){
+      active = false;
+      if (litEl){
+        var el = litEl; litEl = null;
+        setTimeout(function(){ el.classList.remove('lit'); }, 260);
+      }
+    }
+    window.addEventListener('pointerup', up, {passive:true});
+    window.addEventListener('pointercancel', up, {passive:true});
+  })();
 
   // ---------- init ----------
   buildWelcome();
