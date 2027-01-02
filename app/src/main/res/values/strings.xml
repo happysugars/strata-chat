@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Strata</string>
+    <string name="a11y_summary">让 Strata 里的模型能看屏幕、点按、输入、打开应用（手机操作工具）</string>
+    <string name="a11y_desc">开启后，Strata 对话里的模型可以通过工具查看当前屏幕内容、点按和滑动屏幕、输入文字、返回/主页/最近任务、打开应用、截图。这个服务只在 Strata 应用里使用，不会把数据发到别处（文字只发给你在设置里配置的模型服务）。</string>
+</resources>

@@ -26,7 +26,12 @@
     pendingImage: null,
     native: !!(window.StrataNative),
     convs: [],
-    curId: null
+    curId: null,
+    opsEnabled: false,
+    opsReady: false,
+    toolSeq: 0,
+    agentRound: 0,
+    agentAbort: false
   };
 
   // ---------- helpers ----------
@@ -215,7 +220,7 @@
     for (var i = 0; i < state.convs.length; i++) if (state.convs[i].id === id) c = state.convs[i];
     if (!c) return;
     state.curId = id;
-    state.messages = c.messages.map(function(m){ return { role: m.role, content: m.content, image: m.image || null, reasoning: m.reasoning || '', stats: m.stats || null }; });
+    state.messages = c.messages.map(function(m){ return { role: m.role, content: m.content, image: m.image || null, reasoning: m.reasoning || '', stats: m.stats || null, toolCalls: m.toolCalls || null, tool_call_id: m.tool_call_id || null, name: m.name || null, hidden: m.hidden || false }; });
     state.activeId = null; state.streamingEl = null; state.streamingText = ''; state.streamingReasoning = '';
     chat.innerHTML = '';
     for (var j = 0; j < state.messages.length; j++) renderMsgInto(chat, state.messages[j]);
@@ -337,6 +342,7 @@
     $('hint').className = 'hint';
     renderSetModels();
     renderUiSettings();
+    pollOpsReady();
     $('settingsPage').classList.add('show');
   }
   function closeSettings(){ $('settingsPage').classList.remove('show'); }
@@ -463,6 +469,14 @@
   function copySvg(){ return '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>'; }
 
   function renderMsgInto(container, msg, isError){
+    if (msg.hidden) return null;
+    if (msg.role === 'tool'){
+      var res = null;
+      try { res = JSON.parse(msg.content || '{}'); } catch(e){ res = { ok: false, error: String(msg.content || '') }; }
+      var det0 = buildToolBlock(msg.name || 'tool', null, res);
+      container.appendChild(det0);
+      return det0;
+    }
     if (msg.role === 'user'){
       var u = document.createElement('div');
       u.className = 'msg user';
@@ -491,13 +505,29 @@
         a.textContent = msg.content;
       } else {
         if (msg.reasoning) a.appendChild(buildReasoning(msg.reasoning, false));
-        var md = document.createElement('div');
-        md.className = 'md';
-        md.innerHTML = msg.content ? mdToHtml(msg.content) : '<span class="typing"><i></i><i></i><i></i></span>';
-        a.appendChild(md);
+        var hasTc = !!(msg.toolCalls && msg.toolCalls.length);
+        if (msg.content || !hasTc){
+          var md = document.createElement('div');
+          md.className = 'md';
+          md.innerHTML = msg.content ? mdToHtml(msg.content) : '<span class="typing"><i></i><i></i><i></i></span>';
+          a.appendChild(md);
+        }
       }
       var mstats = buildMeta(msg.stats);
       if (mstats && !isError) a.appendChild(mstats);
+      if (!isError && msg.toolCalls && msg.toolCalls.length){
+        for (var ti = 0; ti < msg.toolCalls.length; ti++){
+          var tcall = msg.toolCalls[ti];
+          var dcall = document.createElement('details');
+          dcall.className = 'toolmsg';
+          var smc = document.createElement('summary');
+          smc.textContent = '⚙ ' + (tcall.name || 'tool');
+          var prec = document.createElement('pre');
+          prec.textContent = tcall.arguments || '';
+          dcall.appendChild(smc); dcall.appendChild(prec);
+          a.appendChild(dcall);
+        }
+      }
       if (!isError && msg.content){
         var act = document.createElement('div');
         act.className = 'msg-actions';
@@ -551,7 +581,193 @@
     }
   }
 
+  // ---------- 手机操作设置 ----------
+  function refreshOpsUi(){
+    var seg = $('segOps');
+    if (!seg) return;
+    var bs = seg.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++){
+      bs[i].classList.toggle('on', (bs[i].getAttribute('data-v') === 'on') === !!state.opsEnabled);
+    }
+    var h = $('opsHint');
+    if (h){
+      if (!state.opsEnabled){
+        h.textContent = '现在关着：普通聊天，模型不会碰手机。';
+        h.className = 'hint';
+      } else if (!state.opsReady){
+        h.textContent = '已打开「手机操作」，但无障碍服务还没开。先点下面按钮，到系统设置里打开「Strata 手机操作」，再回来。';
+        h.className = 'hint bad';
+      } else {
+        h.textContent = '无障碍服务已开，模型可以看屏幕、点按滑动、输入文字、返回/主页、打开应用、截图。';
+        h.className = 'hint ok';
+      }
+    }
+  }
+  function pollOpsReady(){
+    try { state.opsReady = !!(state.native && window.StrataNative.opsReady && window.StrataNative.opsReady()); }
+    catch(e){ state.opsReady = false; }
+    refreshOpsUi();
+  }
+  function loadOpsPref(){
+    try {
+      var raw = localStorage.getItem('strata_ops_enabled');
+      state.opsEnabled = raw === '1';
+    } catch(e){ state.opsEnabled = false; }
+  }
+  function saveOpsPref(){
+    try { localStorage.setItem('strata_ops_enabled', state.opsEnabled ? '1' : '0'); } catch(e){}
+  }
+
+  // ---------- 手机操作工具 ----------
+  var OPS_TOOLS = [
+    { name: 'phone_state', desc: '查看手机状态：屏幕宽高、密度、前台应用包名、电量、Android 版本。', props: {}, req: [] },
+    { name: 'ui_tree', desc: '读取当前屏幕的可见控件树（文字、控件类型、id、可点击/可输入/可滚动、坐标）。每行开头是序号 index；[C]=可点 [L]=可长按 [E]=可输入 [S]=可滚动 [+/-]=勾选状态 [F]=有焦点 [x]=禁用；c(x,y) 是控件中心点坐标。用这个来“看”屏幕。', props: { limit: { type: 'integer', description: '最多返回多少个控件，默认 120，最大 400' } }, req: [] },
+    { name: 'tap', desc: '点屏幕。给 x,y 点坐标；或给 text 点屏幕上包含这段文字的控件（可按 index 选第几个）。', props: { x: { type: 'integer' }, y: { type: 'integer' }, text: { type: 'string', description: '控件上的文字（包含匹配）' }, index: { type: 'integer', description: '匹配第几个，默认 0' } }, req: [] },
+    { name: 'long_press', desc: '长按屏幕某个坐标。', props: { x: { type: 'integer' }, y: { type: 'integer' }, ms: { type: 'integer', description: '按住时长毫秒，默认 600' } }, req: ['x', 'y'] },
+    { name: 'swipe', desc: '从 (x1,y1) 滑到 (x2,y2)。', props: { x1: { type: 'integer' }, y1: { type: 'integer' }, x2: { type: 'integer' }, y2: { type: 'integer' }, ms: { type: 'integer', description: '滑动时长毫秒，默认 300' } }, req: ['x1', 'y1', 'x2', 'y2'] },
+    { name: 'input_text', desc: '往当前屏幕的可输入框里填文字（先点一下输入框再调用更稳）。', props: { text: { type: 'string' } }, req: ['text'] },
+    { name: 'press_key', desc: '按系统键：back 返回 / home 回桌面 / recents 最近任务 / notifications 下拉通知栏 / quicksettings 快捷设置 / lock 锁屏。', props: { key: { type: 'string', enum: ['back', 'home', 'recents', 'notifications', 'quicksettings', 'lock'] } }, req: ['key'] },
+    { name: 'open_app', desc: '按应用名（如「微信」「设置」）或包名打开一个应用。', props: { app: { type: 'string' } }, req: ['app'] },
+    { name: 'list_apps', desc: '列出手机上能启动的应用（名称 | 包名）。', props: {}, req: [] },
+    { name: 'open_url', desc: '用浏览器打开一个 http/https 链接。', props: { url: { type: 'string' } }, req: ['url'] },
+    { name: 'screenshot', desc: '截一张当前屏幕的图（会作为图片放进上下文给你看）。', props: {}, req: [] }
+  ];
+
+  function toolSpecs(){
+    var arr = [];
+    for (var i = 0; i < OPS_TOOLS.length; i++){
+      var t = OPS_TOOLS[i];
+      var props = {}, req = t.req || [];
+      for (var k in t.props){ if (t.props.hasOwnProperty(k)) props[k] = t.props[k]; }
+      arr.push({ type: 'function', function: { name: t.name, description: t.desc, parameters: { type: 'object', properties: props, required: req } } });
+    }
+    return arr;
+  }
+  function toolDisplayName(n){ return n || 'tool'; }
+
+  function buildToolBlock(name, argsText, result){
+    var det = document.createElement('details');
+    det.className = 'toolmsg';
+    var sm = document.createElement('summary');
+    var ok = result && result.ok !== false;
+    sm.textContent = (ok ? '✓ ' : '⚠ ') + toolDisplayName(name);
+    det.appendChild(sm);
+    var pre = document.createElement('pre');
+    var txt = '';
+    if (argsText) txt += '参数：' + String(argsText).slice(0, 2000) + '\n';
+    if (result){
+      var r = {};
+      for (var k in result){ if (k !== 'image') r[k] = result[k]; }
+      txt += '结果：' + JSON.stringify(r).slice(0, 4000);
+    }
+    pre.textContent = txt;
+    det.appendChild(pre);
+    return det;
+  }
+
+  var toolWaiters = {};
+  window.onToolResult = function(cbId, ok, resultJson){
+    var w = toolWaiters[cbId];
+    if (!w) return;
+    delete toolWaiters[cbId];
+    clearTimeout(w.timer);
+    var res = null;
+    try { res = JSON.parse(resultJson || '{}'); } catch(e){ res = { ok: false, error: String(resultJson || '') }; }
+    if (!res || typeof res !== 'object') res = { ok: false, error: String(res) };
+    if (ok === false || ok === 'false') res.ok = false;
+    w.resolve(res);
+  };
+  function callNativeTool(name, args){
+    return new Promise(function(resolve){
+      if (!state.native || !window.StrataNative.opsTool){ resolve({ ok: false, error: '没有原生桥' }); return; }
+      var cbId = 't' + (++state.toolSeq);
+      var timer = setTimeout(function(){ delete toolWaiters[cbId]; resolve({ ok: false, error: '工具执行超时' }); }, 60000);
+      toolWaiters[cbId] = { resolve: resolve, timer: timer };
+      try { window.StrataNative.opsTool(cbId, name, JSON.stringify(args || {})); }
+      catch(e){ clearTimeout(timer); delete toolWaiters[cbId]; resolve({ ok: false, error: '调用失败：' + e.message }); }
+    });
+  }
+
+  function buildRequestMessages(){
+    var msgs = [];
+    var lastImg = -1;
+    for (var a = 0; a < state.messages.length; a++) if (state.messages[a].role === 'user' && state.messages[a].image) lastImg = a;
+    for (var i = 0; i < state.messages.length; i++){
+      var m = state.messages[i];
+      if (m.role === 'tool'){
+        msgs.push({ role: 'tool', tool_call_id: m.tool_call_id || '', content: m.content || '' });
+        continue;
+      }
+      if (m.role === 'assistant'){
+        if (m.toolCalls && m.toolCalls.length){
+          var tcs = [];
+          for (var t = 0; t < m.toolCalls.length; t++){
+            tcs.push({ id: m.toolCalls[t].id, type: 'function', function: { name: m.toolCalls[t].name, arguments: m.toolCalls[t].arguments || '{}' } });
+          }
+          msgs.push({ role: 'assistant', content: m.content || '', tool_calls: tcs });
+          continue;
+        }
+        if (!m.content) continue;
+        msgs.push({ role: 'assistant', content: m.content });
+        continue;
+      }
+      if (m.role === 'user'){
+        if (m.image){
+          msgs.push({ role: 'user', content: [
+            { type: 'text', text: m.content || '' },
+            { type: 'image_url', image_url: { url: m.image } }
+          ] });
+        } else {
+          msgs.push({ role: 'user', content: m.content || '' });
+        }
+        continue;
+      }
+      if (i === lastImg){
+        msgs.push({ role: 'user', content: [
+          { type: 'text', text: m.content || '' },
+          { type: 'image_url', image_url: { url: m.image } }
+        ] });
+      } else {
+        msgs.push({ role: 'user', content: m.content || '' });
+      }
+    }
+    return msgs;
+  }
+
   // ---------- 发送 ----------
+  function createAssistantBubble(){
+    var el = document.createElement('div');
+    el.className = 'msg assistant';
+    var md = document.createElement('div');
+    md.className = 'md';
+    md.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+    el.appendChild(md);
+    chat.appendChild(el);
+    return el;
+  }
+
+  function requestModel(){
+    var id = 'm' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+    state.activeId = id;
+    state.streamingText = '';
+    state.streamingReasoning = '';
+    var el = createAssistantBubble();
+    state.streamingEl = el;
+    scrollToBottom(true);
+    if (!state.native){
+      handleError(id, '预览模式：没有原生桥接，发不出去');
+      return;
+    }
+    var payload = { id: id, url: state.url, key: state.key, model: state.model, effort: state.effort, messages: buildRequestMessages() };
+    if (state.opsEnabled) payload.tools = toolSpecs();
+    try {
+      window.StrataNative.send(JSON.stringify(payload));
+      setSending(true);
+    } catch(e){
+      handleError(id, '发送失败：' + e.message);
+    }
+  }
+
   function doSend(text){
     if (state.streaming) return;
     if (!state.url){ openSettings(); return; }
@@ -561,48 +777,55 @@
     state.pendingImage = null;
     renderImagePreview();
     addMsg('user', text, { image: img });
-    var id = 'm' + Date.now();
-    state.activeId = id;
-    state.streamingText = '';
-    state.streamingReasoning = '';
+    state.agentRound = 0;
+    state.agentAbort = false;
+    requestModel();
+  }
 
+  function appendToolLine(text){
     var el = document.createElement('div');
-    el.className = 'msg assistant';
-    var md = document.createElement('div');
-    md.className = 'md';
-    md.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
-    el.appendChild(md);
+    el.className = 'toolmsg running';
+    el.textContent = text;
     chat.appendChild(el);
-    state.streamingEl = el;
     scrollToBottom(true);
+    return el;
+  }
 
-    var msgs = [];
-    var lastImg = -1;
-    for (var a = 0; a < state.messages.length; a++) if (state.messages[a].role === 'user' && state.messages[a].image) lastImg = a;
-    for (var i = 0; i < state.messages.length; i++){
-      var m = state.messages[i];
-      if (m.role === 'assistant' && !m.content) continue;
-      if (i === lastImg){
-        msgs.push({ role: 'user', content: [
-          { type: 'text', text: m.content || '' },
-          { type: 'image_url', image_url: { url: m.image } }
-        ] });
-      } else {
-        msgs.push({ role: m.role, content: m.content });
-      }
-    }
-    if (!state.native){
-      handleError(id, '预览模式：没有原生桥接，发不出去');
+  async function runToolCalls(toolCalls, assistantEl){
+    setSending(true);
+    state.agentRound++;
+    if (state.agentRound > 40){
+      setSending(false);
+      appendToolLine('⚠ 工具调用轮数上限到了，先停下。');
       return;
     }
-    try {
-      window.StrataNative.send(JSON.stringify({
-        id: id, url: state.url, key: state.key, model: state.model, effort: state.effort, messages: msgs
-      }));
-      setSending(true);
-    } catch(e){
-      handleError(id, '发送失败：' + e.message);
+    var pendingShots = [];
+    for (var i = 0; i < toolCalls.length; i++){
+      if (state.agentAbort) break;
+      var tc = toolCalls[i];
+      var args = {};
+      var argsText = tc.arguments || '';
+      try { args = argsText ? JSON.parse(argsText) : {}; } catch(e){ args = {}; }
+      var line = appendToolLine('⏳ ' + toolDisplayName(tc.name) + ' …');
+      var res = await callNativeTool(tc.name, args);
+      if (res && res.ok !== false && res.image && typeof res.image === 'string' && res.image.indexOf('data:image') === 0){
+        pendingShots.push(res.image);
+        res.image = '[截图已放进下一轮图片]';
+      }
+      var resultText = JSON.stringify(res);
+      if (resultText.length > 12000) resultText = resultText.slice(0, 12000) + '…(截断)';
+      state.messages.push({ role: 'tool', tool_call_id: tc.id, name: tc.name, content: resultText });
+      line.replaceWith(buildToolBlock(tc.name, argsText, res));
+      scrollToBottom(false);
     }
+    // 截图放到所有 tool 消息之后，保证 tool 消息紧跟 assistant 的 tool_calls
+    // （多个用户消息按顺序，最后一个用户消息会被展开成 text+image_url，text 留空）
+    for (var s = 0; s < pendingShots.length; s++){
+      state.messages.push({ role: 'user', content: '', image: pendingShots[s], hidden: true });
+    }
+    var c = ensureConv(); c.messages = state.messages; touchConv();
+    if (state.agentAbort){ state.agentAbort = false; setSending(false); return; }
+    requestModel();
   }
 
   function sendMessage(){
@@ -614,6 +837,7 @@
   }
 
   function abortStream(){
+    state.agentAbort = true;
     if (!state.native) return;
     try { window.StrataNative.abort(); } catch(e){}
   }
@@ -659,23 +883,30 @@
     if (state.native && window.StrataNative.toast) window.StrataNative.toast(msg || '图片读取失败');
   };
 
-  window.onDone = function(id, aborted, statsJson){
+  window.onDone = function(id, aborted, statsJson, toolCallsJson){
     if (id !== state.activeId) return;
     setSending(false);
     var stats = null;
     try { stats = statsJson ? JSON.parse(statsJson) : null; } catch(e){ stats = null; }
     if (stats && !stats.usage && !stats.timings) stats = null;
+    var toolCalls = [];
+    try { toolCalls = toolCallsJson ? JSON.parse(toolCallsJson) : []; } catch(e){ toolCalls = []; }
+    if (!Array.isArray(toolCalls)) toolCalls = [];
     var reasoning = state.streamingReasoning || '';
-    state.messages.push({ role: 'assistant', content: state.streamingText, reasoning: reasoning, stats: stats });
+    var assistantMsg = { role: 'assistant', content: state.streamingText, reasoning: reasoning, stats: stats };
+    if (toolCalls.length && !aborted) assistantMsg.toolCalls = toolCalls;
+    state.messages.push(assistantMsg);
     var c = ensureConv();
     c.messages = state.messages;
     touchConv();
     var el = state.streamingEl;
     if (el){
-      setReasoningBody(el, reasoning);
-      setStreamingBubble(el, state.streamingText, true);
-      var mEl = buildMeta(stats);
-      if (mEl) el.appendChild(mEl);
+      if (!toolCalls.length || aborted){
+        setReasoningBody(el, reasoning);
+        setStreamingBubble(el, state.streamingText, true);
+        var mEl = buildMeta(stats);
+        if (mEl) el.appendChild(mEl);
+      }
       var finalText = state.streamingText;
       if (finalText){
         var act = document.createElement('div');
@@ -691,7 +922,7 @@
         };
         act.appendChild(cp);
         el.appendChild(act);
-      } else if (aborted){
+      } else if (aborted && !toolCalls.length){
         var md = el.querySelector('.md'); if (md) md.innerHTML = '<span style="color:var(--ink-3)">（已停止）</span>';
       }
     }
@@ -700,6 +931,12 @@
     state.streamingText = '';
     state.streamingReasoning = '';
     scrollToBottom(false);
+    if (toolCalls.length && !aborted){
+      // 把这一轮助手消息（含工具调用）渲染成带工具块的正式气泡
+      if (el){ el.remove(); }
+      renderMsgInto(chat, assistantMsg);
+      runToolCalls(toolCalls, el);
+    }
   };
 
   window.onError = function(id, msg){
@@ -769,6 +1006,20 @@
   $('btnFetch').addEventListener('click', connectAndFetch);
   bindSeg('segMode', function(v){ ui.mode = v; });
   bindSeg('segFont', function(v){ ui.font = v; });
+  bindSeg('segOps', function(v){
+    state.opsEnabled = (v === 'on');
+    saveOpsPref();
+    pollOpsReady();
+    if (state.opsEnabled && !state.opsReady && state.native && window.StrataNative.openOpsSettings){
+      // 用户点了「开」但无障碍还没开 → 直接带去系统设置
+      try { window.StrataNative.openOpsSettings(); } catch(e){}
+    }
+  });
+  if ($('btnOpsPerm')) $('btnOpsPerm').addEventListener('click', function(){
+    if (state.native && window.StrataNative.openOpsSettings){
+      try { window.StrataNative.openOpsSettings(); } catch(e){}
+    }
+  });
 
   // ---------- insets from native（原生传的是设备像素，这里换算成 CSS 像素） ----------
   // 键盘弹起时原生自己把 WebView 底边抬起（bottomMargin 动画），所以 --kb 恒为 0，
@@ -790,6 +1041,8 @@
   loadConfig();
   loadUi();
   loadConvs();
+  loadOpsPref();
+  pollOpsReady();
   applyConfig();
   renderChatList();
   if (state.convs.length){

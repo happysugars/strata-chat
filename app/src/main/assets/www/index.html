@@ -151,8 +151,25 @@
     </div>
 
     <div>
+      <div class="group-title">手机操作</div>
+      <div class="card">
+        <div class="row">
+          <div class="k">允许模型操作手机</div>
+          <div class="seg" id="segOps">
+            <button data-v="off">关</button>
+            <button data-v="on">开</button>
+          </div>
+        </div>
+        <div class="hint" id="opsHint">关着的时候就是普通聊天。开到「开」之后，模型可以看到屏幕、点按滑动、输入文字、返回/主页、打开应用、截图。</div>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnOpsPerm">去开启「Strata 手机操作」无障碍服务</button>
+        </div>
+      </div>
+    </div>
+
+    <div>
       <div class="group-title">关于</div>
-      <div class="about">Strata 3.1 · 连接你自己的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量。对话记录只保存在本机。</div>
+      <div class="about">Strata 3.2 · 连接你自己的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量；打开「手机操作」后模型可以操作手机。对话记录只保存在本机。</div>
     </div>
 
   </div>

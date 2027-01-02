@@ -373,6 +373,45 @@ public class MainActivity extends Activity {
             pendingImage = null;
             return s == null ? "" : s;
         }
+
+        /** 无障碍服务（手机操作）是否已开。 */
+        @JavascriptInterface
+        public boolean opsReady() {
+            return StrataAccessibilityService.instance != null;
+        }
+
+        /** 跳到系统无障碍设置页，让用户手动给 Strata 开「手机操作」服务。 */
+        @JavascriptInterface
+        public void openOpsSettings() {
+            main.post(() -> {
+                try {
+                    Intent it = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "打不开无障碍设置：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** 执行一个手机操作工具，结果回给 JS 的 onToolResult(cbId, ok, resultJson)。 */
+        @JavascriptInterface
+        public void opsTool(final String cbId, final String name, final String argsJson) {
+            StrataAccessibilityService svc = StrataAccessibilityService.instance;
+            if (svc == null) {
+                runOnJs("onToolResult", JSONObject.quote(cbId), "false",
+                        JSONObject.quote("{\"ok\":false,\"error\":\"无障碍服务没开：请到 系统设置→无障碍 里打开「Strata 手机操作」\"}"));
+                return;
+            }
+            JSONObject args;
+            try {
+                args = new JSONObject(argsJson == null || argsJson.trim().isEmpty() ? "{}" : argsJson);
+            } catch (Exception e) {
+                args = new JSONObject();
+            }
+            svc.exec(name, args, (ok, result) -> runOnJs("onToolResult", JSONObject.quote(cbId), ok ? "true" : "false",
+                    JSONObject.quote(result == null ? "{}" : result)));
+        }
     }
 
     @Override
@@ -459,6 +498,13 @@ public class MainActivity extends Activity {
             reqBody.put("messages", messages == null ? new JSONArray() : messages);
             String effort = payload.optString("effort", "");
             if (effort != null && !effort.trim().isEmpty()) reqBody.put("reasoning_effort", effort.trim());
+            try {
+                JSONArray tools = payload.optJSONArray("tools");
+                if (tools != null && tools.length() > 0) {
+                    reqBody.put("tools", tools);
+                    reqBody.put("tool_choice", "auto");
+                }
+            } catch (Exception ignored) {}
             JSONObject so = new JSONObject();
             so.put("include_usage", true);
             reqBody.put("stream_options", so);
@@ -498,6 +544,8 @@ public class MainActivity extends Activity {
             String error = null;
             JSONObject usage = null;
             JSONObject timings = null;
+            // 工具调用（流式分片）：index -> {id, name, arguments}
+            final java.util.TreeMap<Integer, JSONObject> tcAcc = new java.util.TreeMap<>();
 
             while ((line = br.readLine()) != null) {
                 if (chatCancelled.get()) break;
@@ -547,6 +595,34 @@ public class MainActivity extends Activity {
                         pendingContent.setLength(0);
                     }
                 }
+                // 工具调用分片
+                JSONArray dts = delta.optJSONArray("tool_calls");
+                if (dts != null) {
+                    for (int ti = 0; ti < dts.length(); ti++) {
+                        JSONObject tco = dts.optJSONObject(ti);
+                        if (tco == null) continue;
+                        int idx = tco.optInt("index", tcAcc.size());
+                        JSONObject acc = tcAcc.get(idx);
+                        if (acc == null) {
+                            acc = new JSONObject();
+                            acc.put("id", "");
+                            acc.put("name", "");
+                            acc.put("arguments", "");
+                            tcAcc.put(idx, acc);
+                        }
+                        String tid = tco.optString("id", "");
+                        if (!tid.isEmpty()) acc.put("id", tid);
+                        JSONObject fn = tco.optJSONObject("function");
+                        if (fn != null) {
+                            String fnName = fn.optString("name", "");
+                            if (!fnName.isEmpty()) acc.put("name", fnName);
+                            String fa = fn.optString("arguments", "");
+                            if (fa != null && !fa.isEmpty()) {
+                                acc.put("arguments", acc.optString("arguments", "") + fa);
+                            }
+                        }
+                    }
+                }
             }
 
             if (chatCancelled.get()) {
@@ -564,7 +640,19 @@ public class MainActivity extends Activity {
             JSONObject stats = new JSONObject();
             if (usage != null) stats.put("usage", usage);
             if (timings != null) stats.put("timings", timings);
-            runOnJs("onDone", JSONObject.quote(id), "false", JSONObject.quote(stats.toString()));
+            JSONArray tcArr = new JSONArray();
+            for (JSONObject acc : tcAcc.values()) {
+                try {
+                    JSONObject t = new JSONObject();
+                    String tid = acc.optString("id", "");
+                    if (tid.isEmpty()) tid = "call_" + id + "_" + tcArr.length();
+                    t.put("id", tid);
+                    t.put("name", acc.optString("name", ""));
+                    t.put("arguments", acc.optString("arguments", ""));
+                    tcArr.put(t);
+                } catch (Exception ignored) {}
+            }
+            runOnJs("onDone", JSONObject.quote(id), "false", JSONObject.quote(stats.toString()), JSONObject.quote(tcArr.toString()));
         } catch (Exception e) {
             if (chatCancelled.get()) {
                 runOnJs("onDone", JSONObject.quote(id), "true");
