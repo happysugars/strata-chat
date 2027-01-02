@@ -1,4 +1,4 @@
-﻿package com.example.stratachat;
+package com.example.stratachat;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
