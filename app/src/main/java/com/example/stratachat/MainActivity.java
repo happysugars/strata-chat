@@ -7,8 +7,14 @@ import android.view.animation.PathInterpolator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.net.Uri;
+import android.util.Base64;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,6 +36,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -57,6 +64,8 @@ public class MainActivity extends Activity {
     private ValueAnimator imeAnim = null;
     private final AtomicBoolean chatCancelled = new AtomicBoolean(false);
     private volatile boolean streaming = false;
+    private volatile String pendingImage = null;
+    private static final int REQ_PICK_IMAGE = 4101;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -343,6 +352,90 @@ public class MainActivity extends Activity {
             HttpURLConnection c = chatConn;
             if (c != null) c.disconnect();
         }
+
+        @JavascriptInterface
+        public void pickImage() {
+            main.post(() -> {
+                try {
+                    Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+                    it.setType("image/*");
+                    it.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(Intent.createChooser(it, "选择图片"), REQ_PICK_IMAGE);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "打不开图库：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String takeImage() {
+            String s = pendingImage;
+            pendingImage = null;
+            return s == null ? "" : s;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_IMAGE) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        io.execute(() -> {
+            try {
+                String d = encodeImage(uri);
+                if (d == null) { runOnJs("onImageError", JSONObject.quote("图片读不出来")); return; }
+                pendingImage = d;
+                runOnJs("onImagePicked", "true");
+            } catch (Throwable e) {
+                runOnJs("onImageError", JSONObject.quote("图片处理失败：" + e.getMessage()));
+            }
+        });
+    }
+
+    /** 读图 -> 缩到最长边 1280 -> 白底 JPEG -> data URL。 */
+    private String encodeImage(Uri uri) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, o);
+        }
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+        int maxSide = 1280;
+        int longest = Math.max(o.outWidth, o.outHeight);
+        int sample = 1;
+        while (longest / (sample * 2) >= maxSide) sample *= 2;
+        BitmapFactory.Options o2 = new BitmapFactory.Options();
+        o2.inSampleSize = sample;
+        Bitmap bmp;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            bmp = BitmapFactory.decodeStream(in, null, o2);
+        }
+        if (bmp == null) return null;
+        if (Math.max(bmp.getWidth(), bmp.getHeight()) > maxSide) {
+            float sc = maxSide / (float) Math.max(bmp.getWidth(), bmp.getHeight());
+            Bitmap s = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, Math.round(bmp.getWidth() * sc)),
+                    Math.max(1, Math.round(bmp.getHeight() * sc)), true);
+            if (s != bmp) bmp.recycle();
+            bmp = s;
+        }
+        Bitmap flat = Bitmap.createBitmap(bmp.getWidth(), bmp.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(flat);
+        cv.drawColor(Color.WHITE);
+        cv.drawBitmap(bmp, 0, 0, null);
+        bmp.recycle();
+        int q = 82;
+        byte[] bytes;
+        while (true) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            flat.compress(Bitmap.CompressFormat.JPEG, q, bo);
+            bytes = bo.toByteArray();
+            if (bytes.length <= 1500000 || q <= 40) break;
+            q -= 12;
+        }
+        flat.recycle();
+        return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
     }
 
     private void streamChat(String payloadJson) {
@@ -366,6 +459,9 @@ public class MainActivity extends Activity {
             reqBody.put("messages", messages == null ? new JSONArray() : messages);
             String effort = payload.optString("effort", "");
             if (effort != null && !effort.trim().isEmpty()) reqBody.put("reasoning_effort", effort.trim());
+            JSONObject so = new JSONObject();
+            so.put("include_usage", true);
+            reqBody.put("stream_options", so);
 
             chatCancelled.set(false);
             streaming = true;
@@ -397,9 +493,11 @@ public class MainActivity extends Activity {
             StringBuilder full = new StringBuilder();
             StringBuilder pendingDt = new StringBuilder();
             StringBuilder pendingContent = new StringBuilder();
+            StringBuilder pendingReasoning = new StringBuilder();
             String line;
             String error = null;
             JSONObject usage = null;
+            JSONObject timings = null;
 
             while ((line = br.readLine()) != null) {
                 if (chatCancelled.get()) break;
@@ -415,12 +513,22 @@ public class MainActivity extends Activity {
                 }
                 JSONObject u = o.optJSONObject("usage");
                 if (u != null) usage = u;
+                JSONObject tm = o.optJSONObject("timings");
+                if (tm != null) timings = tm;
                 JSONArray choices = o.optJSONArray("choices");
                 if (choices == null || choices.length() == 0) continue;
                 JSONObject ch = choices.optJSONObject(0);
                 if (ch == null) continue;
                 JSONObject delta = ch.optJSONObject("delta");
                 if (delta == null) continue;
+                Object rc = delta.opt("reasoning_content");
+                if (rc instanceof String && !((String) rc).isEmpty()) {
+                    pendingReasoning.append((String) rc);
+                    if (pendingReasoning.length() >= 6) {
+                        runOnJs("onReasoning", JSONObject.quote(id), JSONObject.quote(pendingReasoning.toString()));
+                        pendingReasoning.setLength(0);
+                    }
+                }
                 Object c = delta.opt("content");
                 String piece = "";
                 if (c instanceof String) piece = (String) c;
@@ -442,6 +550,7 @@ public class MainActivity extends Activity {
             }
 
             if (chatCancelled.get()) {
+                if (pendingReasoning.length() > 0) runOnJs("onReasoning", JSONObject.quote(id), JSONObject.quote(pendingReasoning.toString()));
                 if (pendingContent.length() > 0) runOnJs("onDelta", JSONObject.quote(id), JSONObject.quote(pendingContent.toString()));
                 runOnJs("onDone", JSONObject.quote(id), "true");
                 return;
@@ -450,9 +559,12 @@ public class MainActivity extends Activity {
                 runOnJs("onError", JSONObject.quote(id), JSONObject.quote(error));
                 return;
             }
+            if (pendingReasoning.length() > 0) runOnJs("onReasoning", JSONObject.quote(id), JSONObject.quote(pendingReasoning.toString()));
             if (pendingContent.length() > 0) runOnJs("onDelta", JSONObject.quote(id), JSONObject.quote(pendingContent.toString()));
-            String usageStr = usage == null ? "null" : usage.toString();
-            runOnJs("onDone", JSONObject.quote(id), "false", JSONObject.quote(usageStr));
+            JSONObject stats = new JSONObject();
+            if (usage != null) stats.put("usage", usage);
+            if (timings != null) stats.put("timings", timings);
+            runOnJs("onDone", JSONObject.quote(id), "false", JSONObject.quote(stats.toString()));
         } catch (Exception e) {
             if (chatCancelled.get()) {
                 runOnJs("onDone", JSONObject.quote(id), "true");

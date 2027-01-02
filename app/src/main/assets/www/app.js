@@ -19,6 +19,11 @@
     activeId: null,
     streamingEl: null,
     streamingText: '',
+    streamingReasoning: '',
+    streamStartAt: 0,
+    streamFirstAt: 0,
+    streamChars: 0,
+    pendingImage: null,
     native: !!(window.StrataNative),
     convs: [],
     curId: null
@@ -74,6 +79,53 @@
       out += html;
     }
     return out || '<p></p>';
+  }
+
+  function fmtTokens(n){
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n/1000000).toFixed(1) + 'M';
+    if (n >= 1000) return (n/1000).toFixed(1) + 'k';
+    return String(n);
+  }
+  function modelCtx(){
+    for (var i = 0; i < state.models.length; i++) if (state.models[i].id === state.model) return state.models[i].ctx || 0;
+    return 0;
+  }
+  function metaLine(stats){
+    if (!stats) return '';
+    var u = stats.usage, tm = stats.timings, parts = [];
+    if (u){
+      var pt = Number(u.prompt_tokens) || 0, ct = Number(u.completion_tokens) || 0;
+      var mx = modelCtx();
+      var total = pt + ct;
+      parts.push('上下文 ' + fmtTokens(total) + (mx ? ' / ' + fmtTokens(mx) + '（' + Math.round(total * 100 / mx) + '%）' : ''));
+      var cached = (u.prompt_tokens_details && Number(u.prompt_tokens_details.cached_tokens)) || 0;
+      if (pt > 0) parts.push('缓存命中 ' + Math.round(cached * 100 / pt) + '%');
+      parts.push('生成 ' + ct + ' tok');
+    }
+    if (tm && tm.predicted_per_second) parts.push('速度 ' + (Number(tm.predicted_per_second) || 0).toFixed(1) + ' tok/s');
+    return parts.join(' · ');
+  }
+  function buildReasoning(text, open){
+    var det = document.createElement('details');
+    det.className = 'reasoning';
+    if (open) det.open = true;
+    var sm = document.createElement('summary');
+    sm.textContent = '思考过程';
+    det.appendChild(sm);
+    var body = document.createElement('div');
+    body.className = 'rbody';
+    body.textContent = text || '';
+    det.appendChild(body);
+    return det;
+  }
+  function buildMeta(stats){
+    var s = metaLine(stats);
+    if (!s) return null;
+    var el = document.createElement('div');
+    el.className = 'meta';
+    el.textContent = s;
+    return el;
   }
 
   function scrollToBottom(force){
@@ -163,8 +215,8 @@
     for (var i = 0; i < state.convs.length; i++) if (state.convs[i].id === id) c = state.convs[i];
     if (!c) return;
     state.curId = id;
-    state.messages = c.messages.map(function(m){ return { role: m.role, content: m.content }; });
-    state.activeId = null; state.streamingEl = null; state.streamingText = '';
+    state.messages = c.messages.map(function(m){ return { role: m.role, content: m.content, image: m.image || null, reasoning: m.reasoning || '', stats: m.stats || null }; });
+    state.activeId = null; state.streamingEl = null; state.streamingText = ''; state.streamingReasoning = '';
     chat.innerHTML = '';
     for (var j = 0; j < state.messages.length; j++) renderMsgInto(chat, state.messages[j]);
     renderChatList();
@@ -178,7 +230,7 @@
     state.curId = c.id;
     saveConvs();
     state.messages = [];
-    state.activeId = null; state.streamingEl = null; state.streamingText = '';
+    state.activeId = null; state.streamingEl = null; state.streamingText = ''; state.streamingReasoning = '';
     chat.innerHTML = '';
     renderChatList();
     updateWelcome();
@@ -320,7 +372,7 @@
     try {
       var data = JSON.parse(payload);
       var list = (data && data.data) || [];
-      state.models = list.map(function(x){ return { id: x.id || x.name || String(x) }; });
+      state.models = list.map(function(x){ return { id: x.id || x.name || String(x), ctx: Number(x.context_length || (x.meta && x.meta.n_ctx) || 0) || 0 }; });
       if (state.model && !state.models.some(function(m){ return m.id === state.model; })) state.model = state.models.length ? state.models[0].id : '';
       if (!state.model && state.models.length) state.model = state.models[0].id;
       hint.textContent = '连接成功，' + state.models.length + ' 个模型。';
@@ -416,7 +468,17 @@
       u.className = 'msg user';
       var b = document.createElement('div');
       b.className = 'bubble';
-      b.textContent = msg.content;
+      if (msg.image){
+        var im = document.createElement('img');
+        im.className = 'ub-img';
+        im.src = msg.image;
+        b.appendChild(im);
+      }
+      if (msg.content){
+        var tx = document.createElement('span');
+        tx.textContent = msg.content;
+        b.appendChild(tx);
+      }
       u.appendChild(b);
       container.appendChild(u);
       return u;
@@ -428,11 +490,14 @@
         a.classList.add('error');
         a.textContent = msg.content;
       } else {
+        if (msg.reasoning) a.appendChild(buildReasoning(msg.reasoning, false));
         var md = document.createElement('div');
         md.className = 'md';
         md.innerHTML = msg.content ? mdToHtml(msg.content) : '<span class="typing"><i></i><i></i><i></i></span>';
         a.appendChild(md);
       }
+      var mstats = buildMeta(msg.stats);
+      if (mstats && !isError) a.appendChild(mstats);
       if (!isError && msg.content){
         var act = document.createElement('div');
         act.className = 'msg-actions';
@@ -455,7 +520,7 @@
 
   function addMsg(role, text, opts){
     opts = opts || {};
-    var msg = { role: role, content: text || '' };
+    var msg = { role: role, content: text || '', image: opts.image || null };
     state.messages.push(msg);
     var c = ensureConv();
     c.messages = state.messages;
@@ -492,10 +557,14 @@
     if (!state.url){ openSettings(); return; }
     if (!state.model){ openSheet(); return; }
 
-    addMsg('user', text);
+    var img = state.pendingImage;
+    state.pendingImage = null;
+    renderImagePreview();
+    addMsg('user', text, { image: img });
     var id = 'm' + Date.now();
     state.activeId = id;
     state.streamingText = '';
+    state.streamingReasoning = '';
 
     var el = document.createElement('div');
     el.className = 'msg assistant';
@@ -508,10 +577,19 @@
     scrollToBottom(true);
 
     var msgs = [];
+    var lastImg = -1;
+    for (var a = 0; a < state.messages.length; a++) if (state.messages[a].role === 'user' && state.messages[a].image) lastImg = a;
     for (var i = 0; i < state.messages.length; i++){
       var m = state.messages[i];
       if (m.role === 'assistant' && !m.content) continue;
-      msgs.push({ role: m.role, content: m.content });
+      if (i === lastImg){
+        msgs.push({ role: 'user', content: [
+          { type: 'text', text: m.content || '' },
+          { type: 'image_url', image_url: { url: m.image } }
+        ] });
+      } else {
+        msgs.push({ role: m.role, content: m.content });
+      }
     }
     if (!state.native){
       handleError(id, '预览模式：没有原生桥接，发不出去');
@@ -529,7 +607,7 @@
 
   function sendMessage(){
     var text = (input.value || '').trim();
-    if (!text) return;
+    if (!text && !state.pendingImage) return;
     if (state.streaming){ abortStream(); return; }
     input.value = ''; autoGrow();
     doSend(text);
@@ -547,16 +625,57 @@
     if (state.streamingEl) setStreamingBubble(state.streamingEl, state.streamingText, false);
   };
 
-  window.onDone = function(id, aborted){
+  window.onReasoning = function(id, piece){
+    if (id !== state.activeId) return;
+    state.streamingReasoning += piece;
+    var el = state.streamingEl;
+    if (!el) return;
+    var det = el.querySelector('details.reasoning');
+    if (!det){
+      det = buildReasoning('', true);
+      el.insertBefore(det, el.firstChild);
+    }
+    var body = det.querySelector('.rbody');
+    if (body) body.textContent = state.streamingReasoning;
+    if (body) body.scrollTop = body.scrollHeight;
+    scrollToBottom(false);
+  };
+
+  function setReasoningBody(el, text){
+    if (!el || !text) return;
+    var det = el.querySelector('details.reasoning');
+    if (!det) det = buildReasoning(text, false);
+    else det.querySelector('.rbody').textContent = text;
+    el.insertBefore(det, el.firstChild);
+  }
+
+  window.onImagePicked = function(){
+    try {
+      var d = window.StrataNative.takeImage();
+      if (d){ state.pendingImage = d; renderImagePreview(); }
+    } catch(e){}
+  };
+  window.onImageError = function(msg){
+    if (state.native && window.StrataNative.toast) window.StrataNative.toast(msg || '图片读取失败');
+  };
+
+  window.onDone = function(id, aborted, statsJson){
     if (id !== state.activeId) return;
     setSending(false);
-    state.messages.push({ role: 'assistant', content: state.streamingText });
+    var stats = null;
+    try { stats = statsJson ? JSON.parse(statsJson) : null; } catch(e){ stats = null; }
+    if (stats && !stats.usage && !stats.timings) stats = null;
+    var reasoning = state.streamingReasoning || '';
+    state.messages.push({ role: 'assistant', content: state.streamingText, reasoning: reasoning, stats: stats });
     var c = ensureConv();
     c.messages = state.messages;
     touchConv();
     var el = state.streamingEl;
     if (el){
+      setReasoningBody(el, reasoning);
       setStreamingBubble(el, state.streamingText, true);
+      var mEl = buildMeta(stats);
+      if (mEl) el.appendChild(mEl);
       var finalText = state.streamingText;
       if (finalText){
         var act = document.createElement('div');
@@ -579,6 +698,7 @@
     state.activeId = null;
     state.streamingEl = null;
     state.streamingText = '';
+    state.streamingReasoning = '';
     scrollToBottom(false);
   };
 
@@ -602,6 +722,22 @@
     state.streamingText = '';
   }
 
+  function renderImagePreview(){
+    var box = $('imgPreview');
+    if (!box) return;
+    if (!state.pendingImage){ box.classList.add('hide'); box.innerHTML = ''; return; }
+    box.classList.remove('hide');
+    box.innerHTML = '';
+    var im = document.createElement('img');
+    im.src = state.pendingImage;
+    var rm = document.createElement('button');
+    rm.textContent = '×';
+    rm.setAttribute('aria-label', '移除图片');
+    rm.onclick = function(){ state.pendingImage = null; renderImagePreview(); };
+    box.appendChild(im);
+    box.appendChild(rm);
+  }
+
   // ---------- events ----------
   function autoGrow(){
     input.style.height = 'auto';
@@ -616,6 +752,9 @@
   });
   input.addEventListener('focus', function(){ setTimeout(function(){ scrollToBottom(true); }, 250); });
   btnSend.addEventListener('click', sendMessage);
+  if ($('btnImage')) $('btnImage').addEventListener('click', function(){
+    if (state.native && window.StrataNative.pickImage) window.StrataNative.pickImage();
+  });
   $('btnMenu').addEventListener('click', openDrawer);
   $('drawerMask').addEventListener('click', closeDrawer);
   $('drawerClose').addEventListener('click', closeDrawer);
