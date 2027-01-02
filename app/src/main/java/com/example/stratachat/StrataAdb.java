@@ -179,10 +179,10 @@ public class StrataAdb extends AbsAdbConnectionManager {
     // ---------- 配对 / 连接 ----------
 
     /** 用配对码配对。成功返回 null，失败返回原因。 */
-    public String pair(String host, int port, String code) {
+    public String pairDevice(String host, int port, String code) {
         try {
             ensureKeys();
-            boolean ok = super.pair(host == null || host.trim().isEmpty() ? "127.0.0.1" : host.trim(),
+            boolean ok = pair(host == null || host.trim().isEmpty() ? "127.0.0.1" : host.trim(),
                     port, code.trim());
             return ok ? null : "配对失败（adbd 没有接受）";
         } catch (Throwable t) {
@@ -191,7 +191,7 @@ public class StrataAdb extends AbsAdbConnectionManager {
     }
 
     /** 连接。port<=0 时用 mDNS 自动找。成功返回 null，失败返回原因。 */
-    public String connect(Context ctx, String host, int port) {
+    public String connectDevice(Context ctx, String host, int port) {
         try {
             ensureKeys();
             if (isConnected()) return null;
@@ -206,7 +206,7 @@ public class StrataAdb extends AbsAdbConnectionManager {
                 // 在手机上 adbd 监听 0.0.0.0，用 127.0.0.1 就行。
                 h = "127.0.0.1";
             }
-            boolean ok = super.connect(h, port);
+            boolean ok = connect(h, port);
             if (!ok) {
                 return "连接被拒绝：可能还需要配对（到无线调试页重新配对一次），或端口是旧端口";
             }
