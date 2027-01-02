@@ -415,7 +415,7 @@ public class MainActivity extends Activity {
             io.execute(() -> {
                 String err = null;
                 try {
-                    err = StrataAdb.get(MainActivity.this).pair(host, port, code == null ? "" : code);
+                    err = StrataAdb.get(MainActivity.this).pairDevice(host, port, code == null ? "" : code);
                 } catch (Throwable t) {
                     err = "配对异常：" + t.getMessage();
                 }
@@ -431,7 +431,7 @@ public class MainActivity extends Activity {
             io.execute(() -> {
                 String err = null;
                 try {
-                    err = StrataAdb.get(MainActivity.this).connect(MainActivity.this, host, port);
+                    err = StrataAdb.get(MainActivity.this).connectDevice(MainActivity.this, host, port);
                 } catch (Throwable t) {
                     err = "连接异常：" + t.getMessage();
                 }
