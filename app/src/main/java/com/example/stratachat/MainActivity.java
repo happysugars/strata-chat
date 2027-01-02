@@ -53,6 +53,8 @@ public class MainActivity extends Activity {
     private static final String PREF_URL = "url";
     private static final String PREF_KEY = "key";
     private static final String PREF_MODEL = "model";
+    private static final String PREF_TOKEN = "token";
+    private static final String PREF_USER = "user";
 
     private WebView webView;
     private FrameLayout root;
@@ -248,6 +250,8 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject(body);
             JSONObject e = o.optJSONObject("error");
             if (e != null) return e.optString("message", fallback);
+            Object es = o.opt("error");
+            if (es instanceof String) return (String) es;
             if (o.has("message")) return o.optString("message");
             if (o.has("detail")) return o.optString("detail");
         } catch (Exception ignored) {}
@@ -265,6 +269,8 @@ public class MainActivity extends Activity {
                 o.put("url", sp.getString(PREF_URL, ""));
                 o.put("key", sp.getString(PREF_KEY, ""));
                 o.put("model", sp.getString(PREF_MODEL, ""));
+                o.put("token", sp.getString(PREF_TOKEN, ""));
+                o.put("user", sp.getString(PREF_USER, ""));
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -277,6 +283,14 @@ public class MainActivity extends Activity {
                     .putString(PREF_URL, url == null ? "" : url.trim())
                     .putString(PREF_KEY, key == null ? "" : key.trim())
                     .putString(PREF_MODEL, model == null ? "" : model.trim())
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public void saveToken(String token, String user) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_TOKEN, token == null ? "" : token.trim())
+                    .putString(PREF_USER, user == null ? "" : user.trim())
                     .apply();
         }
 

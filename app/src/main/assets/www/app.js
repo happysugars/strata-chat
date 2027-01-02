@@ -13,6 +13,7 @@
 
   var state = {
     url: '', key: '', model: '', effort: '',
+    user: '', token: '',
     models: [],
     messages: [],
     streaming: false,
@@ -271,6 +272,7 @@
     try {
       var c = JSON.parse(window.StrataNative.getConfig() || '{}');
       state.url = c.url || ''; state.key = c.key || ''; state.model = c.model || '';
+      state.token = c.token || ''; state.user = c.user || '';
     } catch(e){}
   }
   function saveConfig(){
@@ -333,11 +335,60 @@
     }
   }
 
+  // ---------- 网关登录（v3.4） ----------
+  var GW_URL = 'https://happysugar.tailc740fa.ts.net';
+  function setLoginHint(t, cls){ var h = $('loginHint'); if (!h) return; h.textContent = t; h.className = 'hint' + (cls ? ' ' + cls : ''); }
+  function doLogin(){
+    var user = ($('inUser') && $('inUser').value || '').replace(/^\s+|\s+$/g, '');
+    var pass = ($('inPass') && $('inPass').value) || '';
+    if (!user || !pass){ setLoginHint('账号和密码都要填', 'bad'); return; }
+    setLoginHint('登录中…', '');
+    fetch(GW_URL + '/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: user, pass: pass })
+    }).then(function(r){ return r.json().then(function(j){ return { ok: r.ok, j: j }; }); }).then(function(x){
+      if (!x.ok || !x.j || !x.j.token){ setLoginHint((x.j && x.j.error) || '登录失败', 'bad'); return; }
+      state.user = user;
+      state.token = x.j.token;
+      state.url = GW_URL;
+      saveConfig();
+      applyConfig();
+      try { window.StrataNative.saveToken(state.token, state.user); } catch(e){}
+      setLoginHint('已登录', 'ok');
+      if ($('inPass')) $('inPass').value = '';
+      if ($('inUrl')) $('inUrl').value = state.url;
+      if ($('inKey')) $('inKey').value = state.token;
+      connectAndFetch();
+    }).catch(function(e){ setLoginHint('连不上：' + (e && e.message || e), 'bad'); });
+  }
+  function refreshTokenToFields(){
+    // 把 token 填进 inKey 里，让「连接并获取模型」照常走
+    if ($('inUrl')) $('inUrl').value = state.url || GW_URL;
+    if ($('inKey')) $('inKey').value = state.token || state.key || '';
+  }
+  function doLogout(){
+    if (!state.token) return;
+    try { fetch(GW_URL + '/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + state.token } }); } catch(e){}
+    state.token = ''; state.user = '';
+    try { window.StrataNative.saveToken('', ''); } catch(e){}
+    saveConfig();
+    setLoginHint('已退出登录', '');
+  }
+  function refreshLoginUi(){
+    var on = !!state.token;
+    setLoginHint(on ? '已登录' : '登录后自动连到家里的电脑。登录状态会记住。', on ? 'ok' : '');
+    if ($('btnLogin')) $('btnLogin').textContent = on ? '已登录 · 重新登录' : '登录';
+    if (on && $('inUser') && !$('inUser').value) $('inUser').value = state.user || '';
+  }
+
   // ---------- 设置页 ----------
   function openSettings(){
     closeDrawer(); closeSheet();
     $('inUrl').value = state.url;
     $('inKey').value = state.key;
+    if ($('inUser') && !$('inUser').value) $('inUser').value = state.user || '';
+    refreshLoginUi();
     $('hint').textContent = '支持 Strata 的 /v1 接口（OpenAI 兼容）。';
     $('hint').className = 'hint';
     renderSetModels();
@@ -753,7 +804,7 @@
       handleError(id, '预览模式：没有原生桥接，发不出去');
       return;
     }
-    var payload = { id: id, url: state.url, key: state.key, model: state.model, effort: state.effort, messages: buildRequestMessages() };
+    var payload = { id: id, url: state.url, key: state.token || state.key, model: state.model, effort: state.effort, messages: buildRequestMessages() };
     if (state.opsEnabled) payload.tools = toolSpecs();
     try {
       window.StrataNative.send(JSON.stringify(payload));
@@ -999,6 +1050,8 @@
   $('btnNewTop').addEventListener('click', newConv);
   $('setBack').addEventListener('click', function(){ closeSettings(); });
   $('btnFetch').addEventListener('click', connectAndFetch);
+  if ($('btnLogin')) $('btnLogin').addEventListener('click', doLogin);
+  if ($('btnLogout')) $('btnLogout').addEventListener('click', doLogout);
   bindSeg('segMode', function(v){ ui.mode = v; });
   bindSeg('segFont', function(v){ ui.font = v; });
   bindSeg('segOps', function(v){
@@ -1099,6 +1152,7 @@
 
   // ---------- init ----------
   loadConfig();
+  if (state.token && !state.url) state.url = GW_URL;
   loadUi();
   loadConvs();
   loadOpsPref();

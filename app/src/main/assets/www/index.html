@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN" data-theme="dark" data-palette="mist">
 <head>
 <meta charset="utf-8">
@@ -31,7 +31,7 @@
       </svg>
     </div>
     <h2>Strata</h2>
-    <p>家里那台大模型，手机上也能问。<br>左上角菜单里设置服务地址。</p>
+    <p>家里那台大模型，手机上也能问。<br>左上角菜单里登录即可。</p>
   </div>
 
   <div class="composer-wrap">
@@ -100,6 +100,27 @@
     <h2>设置</h2>
   </div>
   <div class="page-body">
+
+    <div>
+      <div class="group-title">登录</div>
+      <div class="card">
+        <label class="field">
+          <span>账号</span>
+          <input id="inUser" type="text" placeholder="happysugar" autocomplete="username" autocapitalize="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="inPass" type="password" placeholder="密码" autocomplete="current-password">
+        </label>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnLogin">登录</button>
+        </div>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnLogout">退出登录</button>
+        </div>
+        <div class="hint" id="loginHint">登录后自动连到家里的电脑。登录状态会记住。</div>
+      </div>
+    </div>
 
     <div>
       <div class="group-title">模型</div>
@@ -203,7 +224,7 @@
 
     <div>
       <div class="group-title">关于</div>
-      <div class="about">Strata 3.3 · 连接你自己的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量；打开「手机操作」后模型可以操作手机；ADB 接通无线调试后可跑 shell 命令。对话记录只保存在本机。</div>
+      <div class="about">Strata 3.4 · 登录网关后连接家里的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量；打开「手机操作」后模型可以操作手机；ADB 接通无线调试后可跑 shell 命令。对话记录只保存在本机。</div>
     </div>
 
   </div>
