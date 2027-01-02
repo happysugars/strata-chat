@@ -1,4 +1,4 @@
-package com.example.stratachat;
+﻿package com.example.stratachat;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
@@ -247,7 +247,7 @@ public class StrataAccessibilityService extends AccessibilityService {
         if (ms > 60000) ms = 60000;
         GestureDescription.StrokeDescription st = new GestureDescription.StrokeDescription(p, 0, ms);
         GestureDescription gd = new GestureDescription.Builder().addStroke(st).build();
-        boolean ok = dispatchGesture(gd, new GestureDescription.GestureResultCallback() {
+        boolean ok = dispatchGesture(gd, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription g) {
                 main.postDelayed(() -> {
@@ -452,7 +452,7 @@ public class StrataAccessibilityService extends AccessibilityService {
         p.moveTo((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         GestureDescription.StrokeDescription st = new GestureDescription.StrokeDescription(p, 0, 60);
         final GestureDescription gd = new GestureDescription.Builder().addStroke(st).build();
-        dispatchGesture(gd, new GestureDescription.GestureResultCallback() {
+        dispatchGesture(gd, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription g) {
                 main.postDelayed(() -> {
