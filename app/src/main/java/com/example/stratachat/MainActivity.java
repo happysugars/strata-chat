@@ -394,9 +394,119 @@ public class MainActivity extends Activity {
             });
         }
 
+        // ================= ADB 通道（v3.3） =================
+
+        /** ADB 状态：connected / pair(是否能连) 等。 */
+        @JavascriptInterface
+        public String adbStatus() {
+            try {
+                StrataAdb adb = StrataAdb.get(MainActivity.this);
+                JSONObject o = new JSONObject();
+                o.put("connected", adb.isConnected());
+                return o.toString();
+            } catch (Throwable t) {
+                return "{\"connected\":false,\"error\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
+            }
+        }
+
+        /** 用 6 位配对码配对：host 可为空（默认 127.0.0.1），port 是配对端口。 */
+        @JavascriptInterface
+        public void adbPair(final String cbId, final String host, final int port, final String code) {
+            io.execute(() -> {
+                String err = null;
+                try {
+                    err = StrataAdb.get(MainActivity.this).pair(host, port, code == null ? "" : code);
+                } catch (Throwable t) {
+                    err = "配对异常：" + t.getMessage();
+                }
+                final String e = err;
+                runOnJs("onAdbResult", JSONObject.quote(cbId == null ? "" : cbId),
+                        e == null ? "true" : "false", JSONObject.quote(e == null ? "{}" : "{\"error\":" + JSONObject.quote(e) + "}"));
+            });
+        }
+
+        /** 连接无线调试：port<=0 时用 mDNS 自动找。 */
+        @JavascriptInterface
+        public void adbConnect(final String cbId, final String host, final int port) {
+            io.execute(() -> {
+                String err = null;
+                try {
+                    err = StrataAdb.get(MainActivity.this).connect(MainActivity.this, host, port);
+                } catch (Throwable t) {
+                    err = "连接异常：" + t.getMessage();
+                }
+                final String e = err;
+                boolean ok = e == null;
+                runOnJs("onAdbResult", JSONObject.quote(cbId == null ? "" : cbId),
+                        ok ? "true" : "false",
+                        JSONObject.quote(ok ? "{\"connected\":true}" : "{\"error\":" + JSONObject.quote(e) + "}"));
+            });
+        }
+
+        @JavascriptInterface
+        public void adbDisconnect() {
+            io.execute(() -> {
+                try { StrataAdb.get(MainActivity.this).disconnect(); } catch (Throwable ignored) {}
+            });
+        }
+
+        /** 执行一条 shell 命令，结果经 onToolResult(cbId, ok, json) 回去。 */
+        @JavascriptInterface
+        public void adbShell(final String cbId, final String cmd) {
+            io.execute(() -> {
+                String r;
+                try {
+                    r = StrataAdb.get(MainActivity.this).execShell(cmd, 60000);
+                } catch (Throwable t) {
+                    r = "{\"ok\":false,\"error\":" + JSONObject.quote("ADB 执行异常：" + t.getMessage()) + "}";
+                }
+                final String out = r;
+                boolean ok = true;
+                try { ok = new JSONObject(out).optBoolean("ok", true); } catch (Exception ignored) {}
+                runOnJs("onToolResult", JSONObject.quote(cbId == null ? "" : cbId),
+                        ok ? "true" : "false", JSONObject.quote(out));
+            });
+        }
+
+        /** 打开 设置 → 开发者选项 → 无线调试（不同机型可能打不开，兜底到 开发者选项 或 设置）。 */
+        @JavascriptInterface
+        public void openWirelessDebugSettings() {
+            main.post(() -> {
+                try {
+                    Intent it = new Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS");
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Exception e1) {
+                    try {
+                        Intent it = new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                    } catch (Exception e2) {
+                        try {
+                            Intent it = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(it);
+                        } catch (Exception e3) {
+                            Toast.makeText(MainActivity.this, "打不开设置", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }
+            });
+        }
+
         /** 执行一个手机操作工具，结果回给 JS 的 onToolResult(cbId, ok, resultJson)。 */
         @JavascriptInterface
         public void opsTool(final String cbId, final String name, final String argsJson) {
+            if ("adb_shell".equals(name)) {
+                JSONObject aa;
+                String cmd = "";
+                try {
+                    aa = new JSONObject(argsJson == null || argsJson.trim().isEmpty() ? "{}" : argsJson);
+                    cmd = aa.optString("cmd", "");
+                } catch (Exception ignored) {}
+                adbShell(cbId, cmd);
+                return;
+            }
             StrataAccessibilityService svc = StrataAccessibilityService.instance;
             if (svc == null) {
                 runOnJs("onToolResult", JSONObject.quote(cbId), "false",

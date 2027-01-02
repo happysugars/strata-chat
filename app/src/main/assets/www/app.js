@@ -630,7 +630,9 @@
     { name: 'open_app', desc: '按应用名（如「微信」「设置」）或包名打开一个应用。', props: { app: { type: 'string' } }, req: ['app'] },
     { name: 'list_apps', desc: '列出手机上能启动的应用（名称 | 包名）。', props: {}, req: [] },
     { name: 'open_url', desc: '用浏览器打开一个 http/https 链接。', props: { url: { type: 'string' } }, req: ['url'] },
-    { name: 'screenshot', desc: '截一张当前屏幕的图（会作为图片放进上下文给你看）。', props: {}, req: [] }
+    { name: 'screenshot', desc: '截一张当前屏幕的图（会作为图片放进上下文给你看）。', props: {}, req: [] },
+    { name: 'adb_shell', desc: '在手机上执行一条 ADB shell 命令（需要先在设置页配对并连接无线调试）。返回 {ok, exit, stdout}。'
+      + ' uid 是 shell 不是 root，能跑 pm/am/settings/screencap/input 等。', props: { cmd: { type: 'string', description: '要执行的 shell 命令，例如 pm list packages | head -5' } }, req: ['cmd'] }
   ];
 
   function toolSpecs(){
@@ -1014,6 +1016,71 @@
     }
   });
 
+  if ($('btnWireless')) $('btnWireless').addEventListener('click', function(){
+    if (state.native && window.StrataNative.openWirelessDebugSettings){
+      try { window.StrataNative.openWirelessDebugSettings(); } catch(e){}
+    }
+  });
+  if ($('btnAdbPair')) $('btnAdbPair').addEventListener('click', adbPair);
+  if ($('btnAdbConnect')) $('btnAdbConnect').addEventListener('click', adbConnect);
+  if ($('btnAdbDisconnect')) $('btnAdbDisconnect').addEventListener('click', adbDisconnect);
+
+  // ---------- ADB 通道（v3.3） ----------
+  var adbWaiters = {};
+  var adbSeq = 0;
+  function adbCall(method, args){
+    return new Promise(function(resolve){
+      if (!state.native || !window.StrataNative[method]){ resolve({ ok: false, error: '没有原生桥' }); return; }
+      var cbId = 'adb' + (++adbSeq);
+      var timer = setTimeout(function(){ delete adbWaiters[cbId]; resolve({ ok: false, error: '超时' }); }, 30000);
+      adbWaiters[cbId] = { resolve: resolve, timer: timer };
+      try { window.StrataNative[method].apply(window.StrataNative, [cbId].concat(args || [])); }
+      catch(e){ clearTimeout(timer); delete adbWaiters[cbId]; resolve({ ok: false, error: '调用失败：' + e.message }); }
+    });
+  }
+  window.onAdbResult = function(cbId, ok, json){
+    var w = adbWaiters[cbId];
+    if (!w) return;
+    delete adbWaiters[cbId];
+    clearTimeout(w.timer);
+    var obj = {};
+    try { obj = JSON.parse(json || '{}'); } catch(e){ obj = {}; }
+    obj.ok = !!ok || obj.ok === true;
+    w.resolve(obj);
+  };
+  function refreshAdbUi(){
+    var h = $('adbHint');
+    if (!h) return;
+    var connected = false;
+    try { connected = !!(state.native && window.StrataNative.adbStatus && JSON.parse(window.StrataNative.adbStatus()).connected); } catch(e){}
+    h.textContent = connected ? '已连接 · 模型可调用 adb_shell' : '还没连接';
+    h.className = 'hint ' + (connected ? 'ok' : '');
+  }
+  function adbPair(){
+    var host = $('adbHost') ? $('adbHost').value.trim() : '';
+    var port = $('adbPairPort') ? parseInt($('adbPairPort').value, 10) : 0;
+    var code = $('adbCode') ? $('adbCode').value.trim() : '';
+    if (!port || !code){ if ($('adbHint')) $('adbHint').textContent = '配对要填配对端口和 6 位配对码'; return; }
+    if ($('adbHint')) { $('adbHint').textContent = '配对中…'; $('adbHint').className = 'hint'; }
+    adbCall('adbPair', [host, port, code]).then(function(r){
+      if (r && r.ok){ if ($('adbHint')) { $('adbHint').textContent = '配对成功，现在点「连接」'; $('adbHint').className = 'hint ok'; } }
+      else if ($('adbHint')) { $('adbHint').textContent = (r && r.error) || '配对失败'; $('adbHint').className = 'hint bad'; }
+    });
+  }
+  function adbConnect(){
+    var host = $('adbHost') ? $('adbHost').value.trim() : '';
+    var port = $('adbPort') ? parseInt($('adbPort').value, 10) : 0;
+    if ($('adbHint')) { $('adbHint').textContent = '连接中…'; $('adbHint').className = 'hint'; }
+    adbCall('adbConnect', [host, port]).then(function(r){
+      if (r && r.ok){ if ($('adbHint')) { $('adbHint').textContent = '已连接 · 模型可调用 adb_shell'; $('adbHint').className = 'hint ok'; } }
+      else if ($('adbHint')) { $('adbHint').textContent = (r && r.error) || '连接失败'; $('adbHint').className = 'hint bad'; }
+    });
+  }
+  function adbDisconnect(){
+    try { if (state.native && window.StrataNative.adbDisconnect) window.StrataNative.adbDisconnect(); } catch(e){}
+    if ($('adbHint')) { $('adbHint').textContent = '已断开'; $('adbHint').className = 'hint'; }
+  }
+
   // ---------- insets from native（原生传的是设备像素，这里换算成 CSS 像素） ----------
   // 键盘弹起时原生自己把 WebView 底边抬起（bottomMargin 动画），所以 --kb 恒为 0，
   // 不再重复加 padding，否则输入框会被顶到顶栏下面去。
@@ -1036,6 +1103,7 @@
   loadConvs();
   loadOpsPref();
   pollOpsReady();
+  refreshAdbUi();
   applyConfig();
   renderChatList();
   if (state.convs.length){

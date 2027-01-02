@@ -168,8 +168,42 @@
     </div>
 
     <div>
+      <div class="group-title">ADB 通道（v3.3 · 无线调试）</div>
+      <div class="card">
+        <div class="row">
+          <div class="k">ADB 状态</div>
+          <div class="hint" id="adbHint" style="margin:0">还没连接</div>
+        </div>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnWireless">去开「无线调试」（开发者选项）</button>
+        </div>
+        <div class="hint">打开 设置 → 开发者选项 → 无线调试 后，屏幕上会出现「使用配对码配对设备」和「IP 地址和端口」。先配对（输 6 位码），再连接。</div>
+        <div class="field">
+          <input id="adbHost" placeholder="主机（一般留空，默认 127.0.0.1）" value="">
+        </div>
+        <div class="field">
+          <input id="adbPairPort" placeholder="配对端口（使用配对码时给的 5 位数）" inputmode="numeric">
+        </div>
+        <div class="field">
+          <input id="adbCode" placeholder="6 位配对码" inputmode="numeric">
+        </div>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnAdbPair">配对</button>
+        </div>
+        <div class="field">
+          <input id="adbPort" placeholder="连接端口（无线调试页面上 IP 后面的端口，可留空自动发现）" inputmode="numeric">
+        </div>
+        <div class="field field-btn">
+          <button class="btn-primary" id="btnAdbConnect">连接</button>
+          <button class="btn-primary" id="btnAdbDisconnect" style="margin-left:8px">断开</button>
+        </div>
+        <div class="hint">连接成功后，模型可调 adb_shell 工具跑命令（uid shell，不是 root）。</div>
+      </div>
+    </div>
+
+    <div>
       <div class="group-title">关于</div>
-      <div class="about">Strata 3.2 · 连接你自己的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量；打开「手机操作」后模型可以操作手机。对话记录只保存在本机。</div>
+      <div class="about">Strata 3.3 · 连接你自己的大模型（OpenAI 兼容 /v1 接口）。可发图（需模型支持视觉）、看思考过程与上下文用量；打开「手机操作」后模型可以操作手机；ADB 接通无线调试后可跑 shell 命令。对话记录只保存在本机。</div>
     </div>
 
   </div>
