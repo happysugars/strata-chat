@@ -722,14 +722,7 @@
         }
         continue;
       }
-      if (i === lastImg){
-        msgs.push({ role: 'user', content: [
-          { type: 'text', text: m.content || '' },
-          { type: 'image_url', image_url: { url: m.image } }
-        ] });
-      } else {
-        msgs.push({ role: 'user', content: m.content || '' });
-      }
+      msgs.push({ role: 'user', content: m.content || '' });
     }
     return msgs;
   }
